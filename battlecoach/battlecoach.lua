@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.8.1
+BattleCoach v1.8.2
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -25,7 +25,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.1'
+_addon.version = '1.8.2'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -403,6 +403,77 @@ local function party_add(id, metric, amt)
     end
 end
 
+-- v1.8.2 EP kill detection: HP 0 / entity death is primary.
+-- The death action-message alone missed kills: by the time it
+-- lands the mob entity can already be gone, so is_enemy() failed
+-- and the kill never counted. Track every enemy the party is
+-- fighting, poll its hpp/status, count hpp==0 or status 2/3
+-- (dead / engaged-dead) once, and let the death message act as
+-- a deduped fallback for mobs that despawn between polls.
+local ep_last_poll = 0
+local function ep_count_kill(id, name, cause)
+    if not EP or not id then return false end
+    local now = os.time()
+    if EP.recent_kills[id] and now - EP.recent_kills[id] < 15 then
+        EP.tracked[id] = nil
+        return false -- HP poll and death message both saw it
+    end
+    EP.recent_kills[id] = now
+    local tracked = EP.tracked[id]
+    EP.tracked[id] = nil
+    name = name or (tracked and tracked.name) or mob_name(id)
+    EP.kills = EP.kills + 1
+    EP.kill_names[name] = (EP.kill_names[name] or 0) + 1
+    if #EP.graph_events < 800 then
+        EP.graph_events[#EP.graph_events + 1] = {
+            at = math.max(0, now - EP.start), kind = 'kill',
+            who = name, detail = cause or 'HP 0', amt = 0}
+    end
+    return true
+end
+local function ep_track(id)
+    if not EP or not id or not is_enemy(id) then return end
+    local mob = get_mob(id)
+    if not mob then return end
+    if mob.hpp == 0 or mob.status == 2 or mob.status == 3 then
+        ep_count_kill(id, mob.name, 'HP 0')
+        return
+    end
+    local e = EP.tracked[id]
+    if not e then e = {}; EP.tracked[id] = e end
+    e.name = mob.name or e.name
+    e.hpp = mob.hpp
+    e.last_seen = os.time()
+    e.last_damage = os.time()
+end
+local function ep_poll(force)
+    if not EP then return end
+    local nowc = os.clock()
+    if not force and nowc - ep_last_poll < 0.25 then return end
+    ep_last_poll = nowc
+    local now = os.time()
+    for id, e in pairs(EP.tracked) do
+        local mob = get_mob(id)
+        if mob and (mob.hpp == 0 or mob.status == 2
+                    or mob.status == 3) then
+            ep_count_kill(id, mob.name or e.name, 'HP 0')
+        elseif mob then
+            e.name = mob.name or e.name
+            e.hpp = mob.hpp
+            e.last_seen = now
+            if now - (e.last_damage or now) > 180 then
+                EP.tracked[id] = nil -- stale, fight moved on
+            end
+        elseif now - (e.last_seen or now) > 10 then
+            EP.tracked[id] = nil -- despawned unseen; death msg
+                                 -- fallback had its chance
+        end
+    end
+    for id, at in pairs(EP.recent_kills) do
+        if now - at > 60 then EP.recent_kills[id] = nil end
+    end
+end
+
 local function graph_event(kind, who, detail, amt)
     if not F.active then return end
     F.graph_events[#F.graph_events + 1] = {
@@ -564,6 +635,7 @@ local function touch_combat(target_id)
     if not F.active then start_fight(target_id) end
     F.last_combat = os.time()
     if target_id and is_npc(target_id) then
+        ep_track(target_id)
         F.mobs[target_id] = true
         note_enemy(F, target_id)
         if not F.target_id then
@@ -950,6 +1022,7 @@ end
 -- lines, downtime = seconds with no party damage dealt) and
 -- upload ONE Exemplar session instead of per-mob fights.
 local function ep_stats()
+    ep_poll(true)
     local dur = math.max(1, os.time() - EP.start)
     local dealt, active = 0, {}
     for _, e in pairs(EP.party) do
@@ -985,12 +1058,21 @@ local function ep_status_line()
         st.dps, st.downtime_secs, st.downtime_pct,
         st.longest_gap_secs)
 end
+local function ep_panel_line()
+    local st = ep_stats()
+    return string.format(
+        'EP %d:%02d kills %d (%.0f/hr) EP %d (%.0f/hr) DPS %.0f',
+        math.floor(st.duration / 60), st.duration % 60,
+        st.kills, st.kills_per_hour, st.ep, st.ep_per_hour,
+        st.dps)
+end
 local function ep_start()
     if EP then chat('EP session already running. ' ..
         ep_status_line()); return end
     local zid, zname = current_zone()
     EP = {start = os.time(), party = {}, kills = 0, ep = 0,
           deaths = {}, graph_events = {}, kill_names = {},
+          tracked = {}, recent_kills = {},
           zone = zname, zone_id = zid}
     chat('EP session started' ..
         (zname and (' in ' .. zname) or '') ..
@@ -1176,11 +1258,13 @@ windower.register_event('action', function(act)
             if dmg > 0 and actor_friendly and is_enemy(t.id)
                and (mob_involved(t.id, ids) or F.active) then
                 if not F.active then touch_combat(t.id) end
+                ep_track(t.id)
                 party_add(act.actor_id, 'dealt', dmg)
             elseif dmg > 0 and actor_is_npc
                    and is_friendly(t.id, ids)
                    and mob_involved(act.actor_id, ids) then
                 if not F.active then touch_combat(act.actor_id) end
+                ep_track(act.actor_id)
                 party_add(t.id, 'taken', dmg)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
@@ -1404,6 +1488,7 @@ windower.register_event('action message',
             local is_me = me and target_id == me.id
             local ids = friendly_ids()
             local involved = is_me
+                or (EP and EP.tracked[target_id] ~= nil)
                 or (F.active and F.mobs and F.mobs[target_id])
                 or is_friendly(target_id, ids)
                 or (is_friendly(actor_id, ids)
@@ -1431,18 +1516,16 @@ windower.register_event('action message',
                                 mob_name(actor_id)}
                     end
                 end
-                if EP and is_enemy(target_id) then
-                    EP.kills = EP.kills + 1
-                    EP.kill_names[who] =
-                        (EP.kill_names[who] or 0) + 1
-                    if #EP.graph_events < 800 then
-                        EP.graph_events[#EP.graph_events + 1] = {
-                            at = math.max(0,
-                                os.time() - EP.start),
-                            kind = 'kill', who = who,
-                            detail = 'killed by ' ..
-                                mob_name(actor_id), amt = 0}
-                    end
+                if EP and not is_friendly(target_id, ids)
+                   and (EP.tracked[target_id]
+                        or is_enemy(target_id)) then
+                    -- Fallback only: HP poll usually counted it;
+                    -- ep_count_kill dedupes. Tracked name survives
+                    -- the entity despawning before this message.
+                    local tname = EP.tracked[target_id]
+                        and EP.tracked[target_id].name
+                    ep_count_kill(target_id, tname or who,
+                        'killed by ' .. mob_name(actor_id))
                 end
                 F.deaths[#F.deaths + 1] = {
                     name = who, me = is_me and true or false,
@@ -1759,7 +1842,7 @@ local function render()
     end
     if EP then
         table.insert(lines, math.max(1, #lines - 1),
-            C.coach .. ep_status_line() .. C.white)
+            C.coach .. ep_panel_line() .. C.white)
     end
     panel_lines = #lines
     box.body = table.concat(lines, '\n')
@@ -1839,6 +1922,7 @@ windower.register_event('prerender', function()
     local tp = me and me.vitals and me.vitals.tp or 0
     if tp >= 1000 then tp_cache, tp_cache_at = tp, os.time() end
     sample()
+    ep_poll()
     if aoe_mod then aoe_mod.tick() end
     local now = os.clock()
     if now - last_render >= 0.5 then

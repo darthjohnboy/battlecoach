@@ -91,7 +91,7 @@ The full report and timeline are also saved to
 | `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
 | `//coach upload status` | Last upload result |
-| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr, EP/hr, party DPS, downtime; stop uploads one session |
+| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
 | `//coach reset` | Clear the current fight |
 | `//coach help` | Command list |

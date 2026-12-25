@@ -1,3 +1,6 @@
+## 1.8.2
+- EP kills/hr fixed: kill detection now tracks every enemy the party is fighting and counts it when its HP hits 0 / entity status goes dead (polled in prerender), instead of relying only on the death action-message - which could arrive after the mob entity despawned, failing the enemy check and losing the kill. Death message kept as a deduped fallback (15s window, tracked name survives despawn). Panel EP line shortened so kills/hr fits.
+
 ## 1.8.1
 - Tagline changed to: because right now, Mr might be better than you
 
