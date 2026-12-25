@@ -132,18 +132,28 @@ function graph.html(f)
     dh[#dh + 1] = '</tbody></table>'
 
     -- Buffs tab (your buffs; party buffs are not observable)
-    local bh = {'<p class="note">Your buff uptime this fight ' ..
-        '(party/trust buffs are not visible to the addon).</p>' ..
+    local bh = {'<p class="note">Buff uptime by player ' ..
+        '(trust buffs may not be reported).</p>'}
+    local groups = {}
+    for who, tbl in pairs(f.party_buffs or {}) do
+        groups[#groups + 1] = {who = who, tbl = tbl}
+    end
+    if #groups == 0 and next(f.buff_secs or {}) then
+        groups[1] = {who = 'You', tbl = f.buff_secs}
+    end
+    table.sort(groups, function(a, b) return a.who < b.who end)
+    if #groups == 0 then
+        bh[#bh + 1] = '<p>No buff data.</p>'
+    end
+    for _, g in ipairs(groups) do
+    bh[#bh + 1] = '<h3>' .. esc(g.who) .. '</h3>' ..
         '<table><thead><tr><th>Buff</th><th class="amt">Uptime</th>' ..
-        '</tr></thead><tbody>'}
+        '</tr></thead><tbody>'
     local brows = {}
-    for name, secs in pairs(f.buff_secs or {}) do
+    for name, secs in pairs(g.tbl or {}) do
         brows[#brows + 1] = {name = name, secs = secs}
     end
     table.sort(brows, function(a, b) return a.secs > b.secs end)
-    if #brows == 0 then
-        bh[#bh + 1] = '<tr><td colspan="2">No buff data.</td></tr>'
-    end
     for _, b in ipairs(brows) do
         local p = math.min(100, b.secs * 100 /
             math.max(1, f.sample_secs or dur))
@@ -156,6 +166,7 @@ function graph.html(f)
             esc(b.name), p, p, b.secs)
     end
     bh[#bh + 1] = '</tbody></table>'
+    end
 
     local data = string.format(
         '{"dur":%d,"dealt":%s,"taken":%s,"healed":%s}',
@@ -379,6 +390,17 @@ function graph.json(f)
     for name, secs in pairs(f.buff_secs or {}) do
         buffs[#buffs + 1] = jesc(name) .. ':' .. num(secs)
     end
+    local party_buffs = {}
+    for who, tbl in pairs(f.party_buffs or {}) do
+        local inner = {}
+        for name, secs in pairs(tbl) do
+            inner[#inner + 1] = jesc(name) .. ':' .. num(secs)
+        end
+        if #inner > 0 then
+            party_buffs[#party_buffs + 1] = jesc(who) ..
+                ':{' .. table.concat(inner, ',') .. '}'
+        end
+    end
     local phases = {}
     for _, ph in ipairs(f.phases or {}) do
         phases[#phases + 1] = string.format('{"at":%s,"name":%s}',
@@ -409,11 +431,13 @@ function graph.json(f)
         '{"version":1,"target":%s,"category":%s,"zone":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
+        '"party_buffs":{%s},' ..
         '"phases":[%s],"events":[%s]}',
         jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
         jesc(f.zone or ''), dur, f.start or 0, session,
         num(f.sample_secs or dur), table.concat(party, ','),
         table.concat(deaths, ','), table.concat(buffs, ','),
+        table.concat(party_buffs, ','),
         table.concat(phases, ','), table.concat(events, ','))
 end
 

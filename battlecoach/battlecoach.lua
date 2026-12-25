@@ -27,7 +27,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.5'
+_addon.version = '1.8.6'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -137,7 +137,7 @@ local function new_fight(now)
         by_dealt = {}, by_taken = {}, enemy_moves = {},
         enemy_spells = {}, enemy_buff_casts = 0,
         enemy_buff_names = {}, debuffs_on_me = {},
-        debuff_resisted = 0, buff_secs = {}, sample_secs = 0,
+        debuff_resisted = 0, buff_secs = {}, party_buffs = {}, sample_secs = 0,
         last_sample = 0, deaths = {}, hate_flips = 0,
         hate_holder = nil, hate_src = nil, hate_mob_id = nil,
         hate_on_me_secs = 0, hate_obs = {}, last_enemy_id = nil,
@@ -1128,7 +1128,8 @@ local function ep_start()
     local zid, zname = current_zone()
     EP = {start = os.time(), party = {}, kills = 0, ep = 0,
           deaths = {}, graph_events = {}, kill_names = {},
-          tracked = {}, recent_kills = {},
+          tracked = {}, recent_kills = {}, buff_secs = {},
+          party_buffs = {}, sample_secs = 0, last_sample = 0,
           zone = zname, zone_id = zid}
     chat('EP session started' ..
         (zname and (' in ' .. zname) or '') ..
@@ -1144,6 +1145,7 @@ local function ep_stop()
     S.category, S.important, S.session = 'Exemplar', true, st
     S.zone, S.zone_id = EP.zone, EP.zone_id
     S.party, S.deaths = EP.party, EP.deaths
+    S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
     S.graph_events = EP.graph_events
     S.sample_secs = st.duration
     local top, topn = nil, 0
@@ -1652,8 +1654,50 @@ windower.register_event('lose buff', function(buff_id)
     end
 end)
 
+-- Buff uptime: self from get_player().buffs, party/alliance from
+-- get_party() member buffs (0x076). Trusts may not report buffs.
+local function accum_buffs(store, buffs, dt)
+    if not buffs then return end
+    local seen = {}
+    for _, bid in pairs(buffs) do
+        if type(bid) == 'number' and bid > 0 and bid ~= 255
+           and not seen[bid] then
+            seen[bid] = true
+            local name = buff_name(bid)
+            store[name] = (store[name] or 0) + dt
+        end
+    end
+end
+local function sample_party_buffs(party_buffs, dt)
+    local ok, party = pcall(windower.ffxi.get_party)
+    if not ok or not party then return end
+    local function scan(tbl)
+        for _, m in pairs(tbl) do
+            if type(m) == 'table' then
+                local buffs = m.buffs or (m.mob and m.mob.buffs)
+                if m.name and buffs then
+                    party_buffs[m.name] = party_buffs[m.name] or {}
+                    accum_buffs(party_buffs[m.name], buffs, dt)
+                elseif not m.mob then scan(m) end
+            end
+        end
+    end
+    scan(party)
+end
 local function sample()
     local now = os.time()
+    -- EP session buffs aggregate across chains, fight or not.
+    if EP and now ~= EP.last_sample then
+        local edt = EP.last_sample > 0 and
+            math.min(now - EP.last_sample, 5) or 0
+        EP.last_sample = now
+        if edt > 0 then
+            EP.sample_secs = EP.sample_secs + edt
+            local me = windower.ffxi.get_player()
+            if me then accum_buffs(EP.buff_secs, me.buffs, edt) end
+            sample_party_buffs(EP.party_buffs, edt)
+        end
+    end
     if not F.active then return end
     if now == F.last_sample then return end
     local dt = F.last_sample > 0 and
@@ -1682,6 +1726,7 @@ local function sample()
                 end
             end
         end
+        sample_party_buffs(F.party_buffs, dt)
         local hpp = me.vitals and me.vitals.hpp
         if hpp then
             if hpp < F.min_hpp then F.min_hpp = hpp end

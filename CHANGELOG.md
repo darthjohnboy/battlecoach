@@ -1,3 +1,6 @@
+## 1.8.6
+- Buffs tab fixed: EP sessions now aggregate buff uptime across the whole session (was empty - session carried no buff_secs), and party/alliance buffs are sampled from get_party() alongside your own, in fights and EP sessions. fight.json exports `party_buffs` by player; charts + local graph Buffs tab group uptime by player. Trust buffs may not be reported by the client.
+
 ## 1.8.5
 - EP session naming: uploaded session target is now `Exemplar - <zone> - <top mob> xN` (was generic `Exemplar session`); session object carries top_mob/top_mob_kills. Charts list: character name + date/time prominent in first column, session kills + kills/hr bold in the row; legacy `Exemplar session` rows display with zone/top-mob folded in.
 
