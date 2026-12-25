@@ -27,7 +27,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.4'
+_addon.version = '1.8.5'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -1150,8 +1150,11 @@ local function ep_stop()
     for n, c in pairs(EP.kill_names) do
         if c > topn then top, topn = n, c end
     end
-    if top then S.target_name = 'Exemplar session (' ..
-        top .. ' x' .. topn .. ')' end
+    st.top_mob, st.top_mob_kills = top, topn
+    -- ASCII hyphens: target prints to FFXI chat (Shift-JIS).
+    S.target_name = 'Exemplar' ..
+        (EP.zone and (' - ' .. EP.zone) or '') ..
+        (top and (' - ' .. top .. ' x' .. topn) or '')
     chat(ep_status_line())
     EP = nil
     save_graph(S)

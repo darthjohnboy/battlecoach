@@ -1,3 +1,6 @@
+## 1.8.5
+- EP session naming: uploaded session target is now `Exemplar - <zone> - <top mob> xN` (was generic `Exemplar session`); session object carries top_mob/top_mob_kills. Charts list: character name + date/time prominent in first column, session kills + kills/hr bold in the row; legacy `Exemplar session` rows display with zone/top-mob folded in.
+
 ## 1.8.4
 - XI skin: panel now defaults to the native FFXI window look matching the melodiel/stats ffxi skin - dark navy panel, pale blue-white 2px frame, Times New Roman, navy gradient background picture (`skins/backgrounds/ffxi.png`), XI palette. `//coach skin xi|plain` switches (bare toggles), saved in settings. Missing background PNG or images library falls back silently to solid navy + frame (auto-update pulls Lua only, so the PNG ships in the zip / manual upload). Frame + picture stay glued to the panel while dragging and hide with it.
 

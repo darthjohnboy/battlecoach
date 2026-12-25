@@ -398,11 +398,12 @@ function graph.json(f)
             '{"kills":%s,"kills_per_hour":%.1f,"ep":%s,' ..
             '"ep_per_hour":%.1f,"downtime_secs":%s,' ..
             '"downtime_pct":%.1f,"longest_gap_secs":%s,' ..
-            '"active_secs":%s}',
+            '"active_secs":%s,"top_mob":%s,"top_mob_kills":%s}',
             num(st.kills), st.kills_per_hour or 0, num(st.ep),
             st.ep_per_hour or 0, num(st.downtime_secs),
             st.downtime_pct or 0, num(st.longest_gap_secs),
-            num(st.active_secs))
+            num(st.active_secs), jesc(st.top_mob or ''),
+            num(st.top_mob_kills))
     end
     return string.format(
         '{"version":1,"target":%s,"category":%s,"zone":%s,' ..

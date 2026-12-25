@@ -92,7 +92,7 @@ The full report and timeline are also saved to
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
 | `//coach upload status` | Last upload result + prune state |
 | `//coach upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
-| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session |
+| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN` |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
 | `//coach skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//coach skin` toggles |
 | `//coach reset` | Clear the current fight |
