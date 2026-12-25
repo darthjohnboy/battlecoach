@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.9.0
+BattleCoach v1.9.1
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.9.0'
+_addon.version = '1.9.1'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -37,6 +37,8 @@ local texts = require('texts')
 local config = require('config')
 local _has_images, images = pcall(require, 'images')
 if not _has_images then images = nil end
+local _has_packets, packets = pcall(require, 'packets')
+if not _has_packets then packets = nil end
 
 local defaults = {
     visible = true,
@@ -202,7 +204,7 @@ local function new_fight(now)
         important = false,
         boss_hp = {}, boss_name = nil, last_boss_at = -99,
         last_boss_hpp = nil, party_debuffs = {}, recent = {},
-        last_ws_at = nil, features = nil,
+        last_ws_at = nil, features = nil, jobs = {}, self_job = nil,
     }
 end
 F = new_fight()
@@ -252,6 +254,123 @@ local function get_mob_by_index_safe(index)
     local ok, mob = pcall(windower.ffxi.get_mob_by_index, index)
     if ok then return mob end
     return nil
+end
+
+
+-- v1.9.1 job capture: self from get_player(); party/alliance jobs
+-- are NOT in get_party() (HP/MP/TP only), they ride 0x0DD (party
+-- member update) / 0x0DF (char update, job change/zone-in) packets.
+-- Cache by member id + name; same-zone members only (FFXI limit).
+local party_jobs = {} -- [id] = {job,sub_job,job_level,sub_job_level,name}
+local party_jobs_by_name = {}
+local function job_code(v)
+    if v == nil then return '' end
+    if type(v) == 'number' then
+        if v <= 0 then return '' end
+        local j = res and res.jobs and res.jobs[v]
+        return (j and (j.ens or j.en)) or ''
+    end
+    v = tostring(v):upper()
+    if v == 'NONE' or v == 'NON' then return '' end
+    return v
+end
+local function job_info_from(src)
+    if type(src) ~= 'table' then return nil end
+    local job = job_code(src.main_job_id or src.main_job or src.job)
+    if job == '' then return nil end
+    return {job = job,
+        sub_job = job_code(src.sub_job_id or src.sub_job),
+        job_level = tonumber(src.main_job_level or src.job_level
+            or src.level) or 0,
+        sub_job_level = tonumber(src.sub_job_level) or 0}
+end
+local function self_job_info()
+    local ok, me = pcall(windower.ffxi.get_player)
+    if not ok or not me then return nil end
+    local info = job_info_from(me)
+    if info then info.name = me.name end
+    return info
+end
+local function job_label(info)
+    if not info or not info.job or info.job == '' then return '' end
+    local s = info.job .. ((info.job_level or 0) > 0
+        and tostring(info.job_level) or '')
+    if info.sub_job and info.sub_job ~= '' then
+        s = s .. '/' .. info.sub_job ..
+            ((info.sub_job_level or 0) > 0
+                and tostring(info.sub_job_level) or '')
+    end
+    return s
+end
+-- Refresh jobs map (name -> info) + self_job on a fight/session
+-- table, and stamp job fields onto its party buckets.
+local function capture_jobs(store)
+    if not store then return end
+    store.jobs = store.jobs or {}
+    local me = self_job_info()
+    if me then
+        store.self_job = me
+        if me.name then store.jobs[me.name] = me end
+    end
+    local ok, party = pcall(windower.ffxi.get_party)
+    if ok and party then
+        local function scan(tbl)
+            for _, m in pairs(tbl) do
+                if type(m) == 'table' then
+                    if m.name then
+                        local info = job_info_from(m)
+                            or job_info_from(m.mob)
+                            or (m.mob and party_jobs[m.mob.id])
+                            or party_jobs_by_name[m.name]
+                        if info then
+                            info = {job = info.job,
+                                sub_job = info.sub_job,
+                                job_level = info.job_level,
+                                sub_job_level = info.sub_job_level,
+                                name = m.name}
+                            store.jobs[m.name] = info
+                        end
+                    elseif not m.mob then scan(m) end
+                end
+            end
+        end
+        scan(party)
+    end
+    for id, info in pairs(party_jobs) do
+        if info.name and not store.jobs[info.name] then
+            store.jobs[info.name] = info
+        end
+    end
+    if store.party then
+        for id, e in pairs(store.party) do
+            local info = (e.name and store.jobs[e.name])
+                or party_jobs[id]
+            if info then
+                e.job, e.sub_job = info.job, info.sub_job
+                e.job_level = info.job_level
+                e.sub_job_level = info.sub_job_level
+            end
+        end
+    end
+end
+if packets and packets.parse then
+    windower.register_event('incoming chunk', function(id, data)
+        if id ~= 0x0DD and id ~= 0x0DF then return end
+        local ok, packet = pcall(packets.parse, 'incoming', data)
+        if not ok or not packet then return end
+        local mid = packet['ID']
+        local info = job_info_from({
+            main_job_id = packet['Main job'],
+            main_job_level = packet['Main job level'],
+            sub_job_id = packet['Sub job'],
+            sub_job_level = packet['Sub job level']})
+        if not info or (info.job_level or 0) <= 0 then return end
+        info.name = packet['Name']
+        if mid and mid > 0 then party_jobs[mid] = info end
+        if info.name then party_jobs_by_name[info.name] = info end
+        if F and F.active then capture_jobs(F) end
+        if EP then capture_jobs(EP) end
+    end)
 end
 
 local function is_party_member(id)
@@ -426,6 +545,12 @@ local function party_entry(id)
         F.party[id] = e
     end
     e.name = name
+    local info = (F.jobs and F.jobs[name]) or party_jobs[id]
+    if info then
+        e.job, e.sub_job = info.job, info.sub_job
+        e.job_level, e.sub_job_level =
+            info.job_level, info.sub_job_level
+    end
     return e
 end
 local function ep_party_add(id, metric, amt)
@@ -437,6 +562,12 @@ local function ep_party_add(id, metric, amt)
         EP.party[id] = e
     end
     e.name = mob_name(id)
+    local info = (EP.jobs and EP.jobs[e.name]) or party_jobs[id]
+    if info then
+        e.job, e.sub_job = info.job, info.sub_job
+        e.job_level, e.sub_job_level =
+            info.job_level, info.sub_job_level
+    end
     local sec = math.max(0, os.time() - EP.start)
     e[metric] = e[metric] + amt
     local b = e[metric .. '_b']
@@ -762,6 +893,7 @@ local function start_fight(target_id)
     F.target_id = target_id
     F.target_name = target_id and mob_name(target_id) or nil
     F.zone_id, F.zone = current_zone()
+    capture_jobs(F)
     if target_id and is_enemy(target_id) then
         F.mobs[target_id] = true
         note_enemy(F, target_id)
@@ -1068,7 +1200,10 @@ local function save_report(f)
 end
 
 local function save_graph(f)
-    if f then f.features = feature_snapshot() end
+    if f then
+        f.features = feature_snapshot()
+        capture_jobs(f)
+    end
     if not graph_mod then return nil end
     local ok, files = pcall(require, 'files')
     if not ok or not files then return nil end
@@ -1141,6 +1276,7 @@ local function queue_upload(f, force)
         return false, 'no fight/graph yet'
     end
     f.features = feature_snapshot()
+    capture_jobs(f)
     local dur = math.max(0, (f.ended or os.time()) - (f.start or 0))
     if f.session then f.category, f.important = 'Exemplar', true
     else f.category, f.important = classify_fight(f) end
@@ -1293,8 +1429,9 @@ local function ep_start()
           deaths = {}, graph_events = {}, kill_names = {},
           tracked = {}, recent_kills = {}, buff_secs = {},
           party_buffs = {}, party_debuffs = {}, recent = {},
-          sample_secs = 0, last_sample = 0,
-          zone = zname, zone_id = zid}
+          sample_secs = 0, last_sample = 0, jobs = {},
+          self_job = nil, zone = zname, zone_id = zid}
+    capture_jobs(EP)
     chat('EP session started' ..
         (zname and (' in ' .. zname) or '') ..
         '. //coach ep status | //coach ep stop uploads it.')
@@ -1311,6 +1448,8 @@ local function ep_stop()
     S.party, S.deaths = EP.party, EP.deaths
     S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
     S.party_debuffs = EP.party_debuffs
+    capture_jobs(EP)
+    S.jobs, S.self_job = EP.jobs, EP.self_job
     S.graph_events = EP.graph_events
     S.sample_secs = st.duration
     local top, topn = nil, 0
@@ -1913,6 +2052,7 @@ local function sample()
             local me = windower.ffxi.get_player()
             if me then accum_buffs(EP.buff_secs, me.buffs, edt) end
             sample_party_buffs(EP.party_buffs, edt, EP.party_debuffs)
+            capture_jobs(EP)
         end
     end
     if not F.active then return end
@@ -1945,6 +2085,7 @@ local function sample()
             end
         end
         sample_party_buffs(F.party_buffs, dt, F.party_debuffs)
+        capture_jobs(F)
         local hpp = me.vitals and me.vitals.hpp
         if hpp then
             if hpp < F.min_hpp then F.min_hpp = hpp end

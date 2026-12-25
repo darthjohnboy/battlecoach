@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.9.0
+-- BattleCoach graph module v1.9.1
 -- FFLogs-style party DPS report: self-contained HTML, no CDN.
 -- Data comes from battlecoach.lua fight table (party buckets).
 
@@ -30,7 +30,9 @@ local function rows_for(f, metric, dur)
     for _, p in pairs(f.party or {}) do
         local amt = p[metric] or 0
         if amt > 0 or metric == 'dealt' then
-            rows[#rows + 1] = {name = p.name, amount = amt,
+            rows[#rows + 1] = {name = p.name, job = p.job,
+                sub_job = p.sub_job, job_level = p.job_level,
+                sub_job_level = p.sub_job_level, amount = amt,
                 active_secs = p.active_secs or 0,
                 deaths = p.deaths or 0,
                 buckets = p[metric .. '_b'] or {}}
@@ -88,7 +90,15 @@ local function table_html(rows, total, dur, unit)
             'style="width:%.1f%%;background:%s"></span></span>' ..
             '<span class="amtv">%s</span></td>' ..
             '<td>%.2f%%</td><td class="dps">%s</td><td>%d</td></tr>',
-            parse, r.color, esc(r.name), r.pct,
+            parse, r.color, esc(r.name) ..
+                ((r.job and r.job ~= '') and
+                    (' <span class="note">' .. esc(r.job) ..
+                     ((r.job_level or 0) > 0 and r.job_level or '') ..
+                     ((r.sub_job and r.sub_job ~= '') and
+                         ('/' .. esc(r.sub_job) ..
+                          ((r.sub_job_level or 0) > 0
+                              and r.sub_job_level or '')) or '') ..
+                     '</span>') or ''), r.pct,
             maxamt > 0 and r.amount * 100 / maxamt or 0, r.color,
             num(r.amount), r.active, num(r.dps), r.deaths)
     end
@@ -460,10 +470,13 @@ function graph.json(f)
     local party = {}
     for _, p in pairs(f.party or {}) do
         party[#party + 1] = string.format(
-            '{"name":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
+            '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
+            '"sub_job_level":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
             '"active_secs":%s,"deaths":%s,"dealt_b":%s,' ..
             '"taken_b":%s,"healed_b":%s}',
-            jesc(p.name), num(p.dealt), num(p.taken), num(p.healed),
+            jesc(p.name), jesc(p.job or ''), jesc(p.sub_job or ''),
+            num(p.job_level), num(p.sub_job_level),
+            num(p.dealt), num(p.taken), num(p.healed),
             num(p.active_secs), num(p.deaths), buckets(p.dealt_b),
             buckets(p.taken_b), buckets(p.healed_b))
     end
@@ -563,6 +576,24 @@ function graph.json(f)
             num(st.active_secs), jesc(st.top_mob or ''),
             num(st.top_mob_kills))
     end
+    local jobs = {}
+    for who, info in pairs(f.jobs or {}) do
+        if type(info) == 'table' and info.job then
+            jobs[#jobs + 1] = string.format(
+                '%s:{"job":%s,"sub_job":%s,"job_level":%s,' ..
+                '"sub_job_level":%s}',
+                jesc(who), jesc(info.job or ''),
+                jesc(info.sub_job or ''), num(info.job_level),
+                num(info.sub_job_level))
+        end
+    end
+    local sj = f.self_job or {}
+    local self_job = string.format(
+        '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
+        '"sub_job_level":%s}',
+        jesc(sj.name or ''), jesc(sj.job or ''),
+        jesc(sj.sub_job or ''), num(sj.job_level),
+        num(sj.sub_job_level))
     return string.format(
         '{"version":1,"target":%s,"category":%s,"zone":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
@@ -570,7 +601,7 @@ function graph.json(f)
         '"party_buffs":{%s},"party_debuffs":{%s},' ..
         '"boss_hp":[%s],"boss_name":%s,"ws_efficiency":%s,' ..
         '"features":{%s},' ..
-        '"phases":[%s],"events":[%s]}',
+        '"phases":[%s],"events":[%s],"self_job":%s,"jobs":{%s}}',
         jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
         jesc(f.zone or ''), dur, f.start or 0, session,
         num(f.sample_secs or dur), table.concat(party, ','),
@@ -579,7 +610,8 @@ function graph.json(f)
         buff_groups(f.party_debuffs),
         table.concat(boss_hp, ','), jesc(f.boss_name or ''),
         ws_eff, table.concat(feat, ','),
-        table.concat(phases, ','), table.concat(events, ','))
+        table.concat(phases, ','), table.concat(events, ','),
+        self_job, table.concat(jobs, ','))
 end
 
 return graph

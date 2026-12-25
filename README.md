@@ -163,6 +163,8 @@ Each v1.9 analysis feature can be turned off on its own
 - `wseff` - WS efficiency (panel/report/WS tab)
 - `deathrecap` - last-15s death recap
 
+Jobs: every fight/EP session captures job/subjob/level for you and your party (party jobs from the 0x0DD/0x0DF packets, same-zone members). fight.json carries `self_job`, `jobs` by player and per-party-member job fields; uploaded meta carries your job + party jobs, so the charts list shows character job and can filter/sort/group by job.
+
 Panel size: `//coach font 14` (8-20, saved; panel resizes).
 
 ## Install
@@ -170,7 +172,7 @@ Panel size: `//coach font 14` (8-20, saved; panel resizes).
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.9.0. Author: Bruno.
+Version 1.9.1. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
