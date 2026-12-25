@@ -90,7 +90,8 @@ The full report and timeline are also saved to
 | `//coach upload` | Upload last fight to checklist charts now |
 | `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
-| `//coach upload status` | Last upload result |
+| `//coach upload status` | Last upload result + prune state |
+| `//coach upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
 | `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
 | `//coach reset` | Clear the current fight |
@@ -160,7 +161,12 @@ is read on your PC from `data/upload_config.json` - or from your
 XIchecklist config if that file points at it - and checked by the
 receiver before anything is stored. The key is never printed and
 never goes on the website or in the fight file. Fights that fail
-to send stay queued and retry on the next upload.
+to send stay queued and retry on the next upload. Uploaded
+fights move to `data/upload_queue/_sent/` and are auto-pruned
+after 5 days (on load and on each upload) so the folder does
+not grow forever - queued fights are never pruned.
+`//coach upload prune 10` changes the window,
+`//coach upload prune off` keeps them.
 
 ## Auto-update
 

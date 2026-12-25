@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.8.2
+BattleCoach v1.8.3
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -16,7 +16,8 @@ Commands:
   //coach graph [export|open]  FFLogs-style party DPS HTML
   //coach upload [now]  upload last fight to checklist charts
   //coach upload auto on|off  auto-upload at fight end (45s+)
-  //coach upload status  last upload result
+  //coach upload status  last upload result + prune state
+  //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
   //coach category <name|auto|list>  tag category (auto = detect)
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
@@ -25,7 +26,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.2'
+_addon.version = '1.8.3'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -37,6 +38,7 @@ local defaults = {
     auto_report = true,
     upload_auto = true,
     upload_min_secs = 45,
+    prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
     live = true,
     aoe = true,
@@ -926,7 +928,49 @@ end
 -- (or the XIchecklist config it points at) on this PC only and
 -- POSTs to the Apps Script receiver, which checks the key
 -- server-side. The key never leaves the PC except to Google.
+
+-- v1.8.3 local prune: uploaded fights live in
+-- data/upload_queue/_sent/ after the helper sends them. Delete
+-- _sent fight files older than settings.prune_days (default 5;
+-- 0 = keep forever) so the folder does not grow forever. Age
+-- comes from the fight-start epoch in the filename
+-- (fight_<epoch>_<target>.json). ONLY _sent is touched - queued/
+-- pending fights are never pruned, they still need to upload.
+local last_prune = nil -- {count=, at=}
+local function prune_sent()
+    local days = tonumber(settings.prune_days) or 5
+    if days <= 0 then return 0 end
+    local base = windower.addon_path or 'addons/battlecoach/'
+    local dir = base .. 'data/upload_queue/_sent/'
+    local entries = nil
+    if windower.get_dir then
+        local ok, list = pcall(windower.get_dir, dir)
+        if ok and type(list) == 'table' then entries = list end
+    end
+    if not entries then return 0 end
+    local cutoff = os.time() - days * 86400
+    local removed = 0
+    for k, v in pairs(entries) do
+        local name = type(v) == 'string' and v
+            or (type(k) == 'string' and k or nil)
+        if name then
+            name = name:match('([^/\\]+)$') or name
+            local epoch = tonumber(name:match('^fight_(%d+)_.*%.json$'))
+            if epoch and epoch < cutoff then
+                if os.remove(dir .. name) then
+                    removed = removed + 1
+                end
+            end
+        end
+    end
+    if removed > 0 then
+        last_prune = {count = removed, at = os.time()}
+    end
+    return removed
+end
+
 local function queue_upload(f, force)
+    prune_sent()
     if not f or not graph_mod or not graph_mod.json then
         return false, 'no fight/graph yet'
     end
@@ -994,8 +1038,16 @@ local function upload_status()
             'in Apps Script run listFights once and allow Drive, ' ..
             'then //coach upload (queued fights retry)'
     end
+    local days = tonumber(settings.prune_days) or 5
+    local prune = days > 0
+        and ('prune _sent >' .. days .. 'd')
+        or 'prune off'
+    if last_prune then
+        prune = prune .. ', last removed ' .. last_prune.count
+    end
     return line .. ' (auto ' ..
-        (settings.upload_auto and 'on' or 'off') .. ')'
+        (settings.upload_auto and 'on' or 'off') .. ', ' ..
+        prune .. ')'
 end
 
 local function end_fight(reason)
@@ -2053,6 +2105,28 @@ windower.register_event('addon command', function(...)
                 '//coach upload forces any fight)')
         elseif sub == 'status' then
             chat('upload: ' .. upload_status())
+        elseif sub == 'prune' then
+            local v = args[3] and tostring(args[3]):lower() or ''
+            if v == 'off' or v == '0' then
+                settings.prune_days = 0
+                save_pos()
+                chat('prune off: uploaded (_sent) fights kept')
+            elseif tonumber(v) and tonumber(v) > 0 then
+                settings.prune_days = math.floor(tonumber(v))
+                save_pos()
+                local n = prune_sent()
+                chat('prune _sent older than ' ..
+                    settings.prune_days .. 'd' ..
+                    (n > 0 and (' - removed ' .. n .. ' now') or ''))
+            else
+                local n = prune_sent()
+                chat('prune: ' ..
+                    ((tonumber(settings.prune_days) or 5) > 0
+                        and ('_sent older than ' ..
+                            (tonumber(settings.prune_days) or 5) ..
+                            'd, removed ' .. n .. ' now')
+                        or 'off (//coach upload prune 5 to enable)'))
+            end
         else
             local f = F.active and F or last_fight
             if F.active then f.ended = os.time() end
@@ -2106,4 +2180,5 @@ end)
 updater_mod.init{repo = 'battlecoach', version = _addon.version,
     reload_name = 'battlecoach', prefix = 'BattleCoach'}
 
+prune_sent() -- on load: clear old uploaded fights
 render()
