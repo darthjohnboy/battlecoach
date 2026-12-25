@@ -1,1 +1,173 @@
-# battlecoach
+# BattleCoach
+
+Battlecoach: for all your Mrsnafu needs
+
+Your fight, logged. Your mistakes, itemized.
+
+BattleCoach watches a fight as it happens and tells you what to
+change next pull — based only on what it actually saw.
+
+## What it tracks
+
+- Damage dealt and taken, by source, with the biggest hit you ate
+- Your weapon skills: damage, misses, and the TP you fired them at
+- Melee accuracy
+- Enemy TP moves and spells, including casts as they start
+- Enemy self-buffs (Protect, Shell, Haste, spikes...)
+- Buffs gained/lost and key buff uptime during the fight
+- Debuffs that land on you, and how long they stay
+- Who the mob is looking at, and how often hate flips
+- Deaths, time spent under 30% HP, time sat at 3000 TP
+
+## Live coaching
+
+Mid-fight alerts in chat plus a flashing banner on the panel,
+each with its own cooldown so it coaches instead of spamming:
+
+- Enemy buffs itself -> DISPEL call
+- Enemy starts casting -> SILENCE? call
+- Enemy readies a TP move -> STUN? call
+- Spike hit (20%+ of your HP) or HP under 40% -> DT call
+- Hate flips onto you -> DT / dump hate call
+- Key buff wears off -> reapply call
+- Debuff lands on you -> Erase/-na call
+- Sat at 3000 TP for 5s -> WS now
+
+Toggle with `//coach live on` / `off` or the [Live] footer button.
+
+## AoE tracker (prototype)
+
+When an enemy readies a known AoE move or starts an AoE spell
+(-ga/-ra/-ja), a ring (or cone) of dots is drawn on screen at the
+move's radius, with a readout: move, radius, your distance, and
+SAFE or DANGER - MOVE. Green ring = you are outside, red = inside.
+Unknown TP moves get a default 15y ring labeled approx.
+
+Honest caveat: Windower does not expose the camera, so the ring is
+an approximate projection assuming the camera is behind you looking
+the way you face when the move readies. The ring is anchored to
+the spot where the move readied, so it stays put when you move.
+Face your target, calibrate once with `//coach aoe demo`, then
+`//coach aoe cal fov|pitch|cam|rot <value>` until it hugs the
+ground. The SAFE/DANGER distance readout is exact regardless.
+
+Toggle with `//coach aoe` or the [AoE] footer button.
+
+## The report
+
+Fights start automatically when you, your party, trusts or pets
+trade damage with a mob (or it is claimed by your party / your
+engaged target) and end after 15 quiet
+seconds. You get a post-fight report in chat with a "Coach says"
+section, for example:
+
+- Biggest hit was 40% of your HP -> DT/hybrid set for that move
+- Enemy cast 6 spells, never silenced -> Silence/Addle/stun
+- Enemy buffed itself 3 times, never dispelled -> Dispel slot
+- Hate flipped 5 times -> enmity control
+- Haste uptime 45% -> reapply sooner
+- Average WS at 2400 TP -> WS closer to 1000
+
+The full report and timeline are also saved to
+`addons/battlecoach/data/last_fight.txt`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `//coach` | Toggle the panel |
+| `//coach on` / `off` | Show / hide the panel |
+| `//coach report` | Print the current/last fight report |
+| `//coach log [n]` | Print the last n timeline events |
+| `//coach start` / `stop` | Force fight start / end + report |
+| `//coach auto on` / `off` | Auto-report at fight end |
+| `//coach live on` / `off` | Live mid-fight alerts |
+| `//coach aoe` | Toggle AoE ring tracker |
+| `//coach aoe demo` / `ring N` / `cone N` | Test ring/cone on target |
+| `//coach aoe cal fov\|pitch\|cam\|rot <v>` | Calibrate ring projection |
+| `//coach phase <label>` | Drop a phase marker (Aminon %) |
+| `//coach graph` / `graph open` | Export FFLogs-style party DPS HTML (open tries browser) |
+| `//coach upload` | Upload last fight to checklist charts now |
+| `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
+| `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
+| `//coach upload status` | Last upload result |
+| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr, EP/hr, party DPS, downtime; stop uploads one session |
+| `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
+| `//coach reset` | Clear the current fight |
+| `//coach help` | Command list |
+
+## Party graph (FFLogs-style)
+
+Every fight also tracks you, party, trusts and pets per second.
+When a fight ends, `addons/battlecoach/data/graph.html` is written:
+dark report page with a DPS-over-time graph (Total + one line per
+member, click legend names to toggle), and tabs for Damage Done,
+Damage Taken, Healing, Deaths and Buffs (your buff uptime; party
+buffs are not visible to the addon). Table shows amount, %,
+active %, DPS and deaths, FFLogs-style.
+
+`//coach graph` re-exports the current/last fight and prints the
+path; `//coach graph open` also tries to open it in your browser.
+The [Graph] footer button exports too. `data/fight.json` is
+written alongside it for the compare-site charts page upload.
+
+Aminon / kill-speed analysis: `//coach phase <label>` drops a
+phase marker mid-fight (e.g. `//coach phase Aminon 75%`). The
+graph and site charts show phase lines + per-phase DPS, a
+Timeline tab (WS, dispels, silences, stuns, damage spikes 800+,
+deaths), idle gaps per player (5s+ dealing no damage), buff
+uptime, and a compare upload for a second fight.json with
+kill-speed and per-player DPS deltas. Open the file in any
+browser - it is self-contained, no internet needed.
+
+## The panel
+
+Colored sections at a glance: fight state (IDLE / FIGHT / DONE),
+your DPS/accuracy/WS, damage taken and biggest hit, hate and HP,
+the coach's top recommendations live, and the last events.
+Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Hide] - click them.
+Drag the panel anywhere else to move it; position is saved.
+
+## Install
+
+Copy the `battlecoach` folder into `Windower/addons/`, then
+`//lua load battlecoach`.
+
+Version 1.8.0. Author: Bruno.
+
+## Auto-upload to checklist charts
+
+Important fights upload themselves to the checklist compare charts
+page when they end, so Aminon kills are just there to graph and
+compare - no file hunting. Auto-upload covers named bosses
+(Sortie, Odyssey, Dynamis Divergence, Geas Fete, Limbus)
+and arena content (Omen, High Tier BF, Ambuscade, Master Trials); EP/trash chains stay
+local. Categories auto-detect from boss name + zone, or tag one
+yourself with `//coach category sortie` (clear with
+`//coach category auto`; tagged fights auto-upload).
+`//coach upload` forces any last fight up regardless,
+`//coach upload auto off` stops auto-upload, and
+`//coach upload status` shows the last result. On the charts
+page, category tabs filter the list (Other/Exemplar hidden by default),
+with search, player filter, sort (newest / fastest kill / DPS /
+target) and grouping by target, date or category.
+
+How it works: the addon queues the fight in
+`data/upload_queue/` and launches a hidden helper
+(`Upload-BattleCoach.ps1`, same pattern as XIchecklist autosync),
+which sends it to the checklist receiver. Your private player key
+is read on your PC from `data/upload_config.json` - or from your
+XIchecklist config if that file points at it - and checked by the
+receiver before anything is stored. The key is never printed and
+never goes on the website or in the fight file. Fights that fail
+to send stay queued and retry on the next upload.
+
+## Auto-update
+
+BattleCoach updates itself from GitHub
+(`darthjohnboy/battlecoach`): a daily check runs about 15 seconds
+after load, and `//coach update` checks right away
+(`//coach update auto off` stops the daily check). Only the Lua
+files update - your settings, upload config/key, fight data and
+the upload helper are never touched. When a newer version lands,
+the addon reloads itself.

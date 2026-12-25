@@ -1,0 +1,62 @@
+## 1.8.0
+- GitHub auto-update like melodiel/stats: shared `updater.lua`, daily check ~15s after load (multibox lock, one client claims the day), `//coach update [check|auto on|off]`. Manifest `update.txt` at repo root lists the Lua files only (battlecoach/aoe/graph/updater) - config, keys, data and the upload helper are never auto-updated, and the updater refuses non-Lua manifest entries. Downloads stage to .upd-tmp, syntax-check, keep .bak, then reload. State-file parser fixed vs the shared copy (`%w+` never matched `last_check`, so the daily stamp never loaded). Needs the public `darthjohnboy/battlecoach` repo; until it exists the daily check stays silent and manual check reports the failure.
+
+## 1.7.0
+- Exemplar session aggregate: `//coach ep start|stop|status` sums the whole EP chain (party DPS buckets, kills + kills/hr, your EP + EP/hr from chat gain lines incl. campaign bonus, downtime = seconds with no party damage + longest gap) and uploads ONE Exemplar session on stop instead of per-mob fights. Panel shows a live EP session line. fight.json carries a `session` object; receiver meta stores session/kills/EP so the charts list shows [SESSION] rows (visible in All) with kills/EP/downtime, and the report subtitle shows session stats.
+- Charts page restyled FFLogs-like: dark panels, centered legend with colored dashes (click to toggle), right-side DPS axis, hover crosshair + tooltip (time, Total and each shown line's DPS at that second), grid table with colored amount bars, %/amount (m/k), active %, DPS.
+
+## 1.6.0
+- Categories + upload filter: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other. Auto-detect from named boss + zone; `//coach category <name|auto|list>` manual tag. Auto-upload only important named-boss/arena fights (20s+); EP/trash chains stay local, `//coach upload` forces any fight. fight.json + receiver meta carry category/zone. Charts page: selectable category tabs (Other/Exemplar hidden by default), search, player filter, sort newest/fastest/DPS/target, group by target/date/category.
+
+## 1.5.2
+- Upload status now translates the receiver's Drive-permission exception into the fix: run listFights once in Apps Script and allow Drive, then //coach upload. Queued fights retry; nothing is lost. (Helper/key/POST were fine - the Apps Script web app had never been granted the Drive scope it needs to create the BattleCoach Fights folder.)
+
+## 1.5.1
+- Live alerts no longer fire on interrupted readying/cast packets: ability ID 0 (e.g. mob died mid-ready) is suppressed entirely instead of alerting 'STUN? ... readies WS 0'. Unresolved nonzero IDs alert generically ('readies a TP move' / 'casting a spell').
+
+## 1.5.0
+- Auto-upload to checklist charts: fights 45s+ queue at fight end and a hidden helper (Upload-BattleCoach.ps1 via start_upload.vbs, XIchecklist autosync pattern) POSTs them to the Apps Script receiver, which checks the private player key (read on-PC from data/upload_config.json or the XIchecklist config) and stores fights in Drive. Charts page lists uploaded fights with View/Compare. `//coach upload [now]`, `//coach upload auto on|off`, `//coach upload status`. Short fights skipped unless forced; failures stay queued and retry.
+
+## 1.4.0
+- FFLogs-style party graph: per-second damage buckets for you/party/trusts/pets, self-contained HTML report (data/graph.html, auto-written at fight end) with Total + per-member DPS lines (legend toggle), Damage Done/Taken/Healing/Deaths/Buffs tabs, amount/%/active/DPS/deaths table. `//coach graph [open]`, [Graph] footer button.
+
+## 1.3.7
+- Panel font bigger and cleaner: Segoe UI 12 (was Consolas 10), padding 8. One-time settings migration so saved config picks it up; footer button hitboxes recalibrated for the proportional font.
+
+## 1.3.6
+- Hate holder fixed: panel no longer stuck on 'on: ? flips 0' in EP chains. Hate now follows the current mob (engaged/target/last active, not the first mob of the chain) and falls back when target_index is 0: mob's last victim, then claim holder, then last attacker, tagged (last hit)/(claim)/(last atk) in the panel. Flips/on-you time only count reliable sources.
+
+## 1.3.5
+- Only your fights: a mob is tracked only when claimed by you/party/alliance, your engaged target, already in this fight, looking at a friendly, or hitting / hit by you, party, trusts or pets. Someone else's mob casting, readying, TP-moving, self-buffing or dying nearby no longer starts or extends a fight, fires live alerts, or draws an AoE ring. Party/trust/pet damage now starts a fight (their damage still is not counted as yours).
+
+## 1.3.4
+- AoE ring no longer anchored on the player: camera heading is taken from character heading when the move readies and frozen while the ring is up (seeding it toward the ring center pinned the center to screen-center over the player, and easing it toward character heading swung the ring as you turned). Demo/ring/cone now require a target instead of falling back to centering on you.
+
+## 1.3.3
+- AoE recalibrated again from 7.4y/13.3y Home Point screenshots: camera heading now seeds toward the ring center (character facing the camera put the center right/below target), defaults fov 95 / pitch 32 / cam 7.5 / rot 5 shrink and lift the ring, off-screen dots hide instead of clamping into a false edge rectangle. Old calibration auto-reset once.
+
+## 1.3.2
+- AoE recalibrated from screenshots: wider FOV 85 / cam 6 / pitch 24 (ring was ~1.6x too wide), camera heading no longer swings when running toward camera, off-screen arc dots clamp to screen edge so ring is always partly visible, denser 96 dots + white center marker. Old calibration auto-reset once.
+
+# Changelog
+
+## 1.3.1
+- AoE ring anchored to a world-coordinate snapshot of its center; camera heading tracked separately from character heading (slow auto-follow ease), so the ring no longer moves/swings with you when you turn or run.
+
+## 1.3.0
+- AoE visual tracker module (aoe.lua): screen-projected ring/cone at known AoE move/spell radius when enemy readies/casts, exact SAFE/DANGER distance readout, unknown TP moves default 15y approx. `//coach aoe` toggle, demo/ring/cone test, calibration commands, [AoE] footer button. Projection is approximate (no camera access in Windower) - calibrate with demo.
+
+## 1.2.0
+- Live coaching alerts mid-fight: chat call + flashing panel banner for dispel, silence, stun, DT spike/low HP, hate on you, buff wore, debuff erase, TP cap. Per-trigger cooldowns, `//coach live on|off`, [Live] footer button.
+
+## 1.1.0
+- Intuitive panel: colored IDLE/FIGHT/DONE state, YOU / TAKEN / HATE-HP sections, live top coach recommendations, last events.
+- Clickable footer buttons: Report, Log, Auto on/off, Hide. Drag elsewhere to move; position saved.
+
+## 1.0.1
+- Trust/party/pet actions no longer count as enemy moves or spells.
+- Cast-start and readying names resolve correctly (no more raw spell/WS ids).
+- WS TP is captured before firing, so average WS TP is accurate.
+
+## 1.0.0
+- First release: fight timeline, post-fight report, strategy recommendations.

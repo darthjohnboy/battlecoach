@@ -1,0 +1,419 @@
+-- BattleCoach graph module v1.7.0
+-- FFLogs-style party DPS report: self-contained HTML, no CDN.
+-- Data comes from battlecoach.lua fight table (party buckets).
+
+local graph = {}
+
+local COLORS = {'#e87fb1','#c2185b','#3f6fd8','#7cb342','#ab47bc',
+    '#90caf9','#26a69a','#fdd835','#ff7043','#8d6e63','#5c6bc0',
+    '#ec407a','#66bb6a','#ffa726','#29b6f6','#d4e157','#bdbdbd',
+    '#f06292'}
+
+local function esc(s)
+    s = tostring(s or '')
+    return (s:gsub('[&<>"]', {['&']='&amp;',['<']='&lt;',
+        ['>']='&gt;',['"']='&quot;'}))
+end
+local function jesc(s)
+    s = tostring(s or '')
+    return '"' .. s:gsub('[\\"%c]', function(c)
+        if c == '\\' then return '\\\\' end
+        if c == '"' then return '\\"' end
+        return string.format('\\u%04x', c:byte())
+    end) .. '"'
+end
+local function num(n) return string.format('%.0f', n or 0) end
+
+-- rows: sorted party entries for a metric
+local function rows_for(f, metric, dur)
+    local rows, total = {}, 0
+    for _, p in pairs(f.party or {}) do
+        local amt = p[metric] or 0
+        if amt > 0 or metric == 'dealt' then
+            rows[#rows + 1] = {name = p.name, amount = amt,
+                active_secs = p.active_secs or 0,
+                deaths = p.deaths or 0,
+                buckets = p[metric .. '_b'] or {}}
+            total = total + amt
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.amount ~= b.amount then return a.amount > b.amount end
+        return a.name < b.name
+    end)
+    for i, r in ipairs(rows) do
+        r.color = COLORS[((i - 1) % #COLORS) + 1]
+        r.pct = total > 0 and r.amount * 100 / total or 0
+        r.active = math.min(100, (r.active_secs or 0) * 100 / dur)
+        r.dps = r.amount / dur
+    end
+    return rows, total
+end
+
+local function series_json(rows, dur, metric)
+    local out = {}
+    -- Total line first (FFLogs default)
+    local tot = {}
+    for s = 0, dur - 1 do
+        local v = 0
+        for _, r in ipairs(rows) do v = v + (r.buckets[s] or 0) end
+        tot[#tot + 1] = num(v)
+    end
+    out[#out + 1] = string.format(
+        '{"name":"Total","color":"#7ec8f7","data":[%s]}',
+        table.concat(tot, ','))
+    for _, r in ipairs(rows) do
+        local d = {}
+        for s = 0, dur - 1 do d[#d + 1] = num(r.buckets[s] or 0) end
+        out[#out + 1] = string.format(
+            '{"name":%s,"color":%s,"data":[%s]}',
+            jesc(r.name), jesc(r.color), table.concat(d, ','))
+    end
+    return '[' .. table.concat(out, ',') .. ']'
+end
+
+local function table_html(rows, total, dur, unit)
+    local h = {'<table><thead><tr><th>Parse %</th><th>Name</th>' ..
+        '<th class="amt">Amount</th><th>Active</th><th>' .. unit ..
+        '</th><th>Deaths</th></tr></thead><tbody>'}
+    local maxamt = rows[1] and rows[1].amount or 1
+    for i, r in ipairs(rows) do
+        local parse = total > 0 and
+            math.floor(r.amount * 100 / total + 0.5) or 0
+        h[#h + 1] = string.format(
+            '<tr><td class="parse">%d</td>' ..
+            '<td class="name" style="color:%s">%s</td>' ..
+            '<td class="amt"><span class="pct">%.2f%%</span>' ..
+            '<span class="barwrap"><span class="bar" ' ..
+            'style="width:%.1f%%;background:%s"></span></span>' ..
+            '<span class="amtv">%s</span></td>' ..
+            '<td>%.2f%%</td><td class="dps">%s</td><td>%d</td></tr>',
+            parse, r.color, esc(r.name), r.pct,
+            maxamt > 0 and r.amount * 100 / maxamt or 0, r.color,
+            num(r.amount), r.active, num(r.dps), r.deaths)
+    end
+    h[#h + 1] = string.format(
+        '<tr class="total"><td></td><td>Total</td>' ..
+        '<td class="amt"><span class="amtv">%s</span></td>' ..
+        '<td>%ds</td><td class="dps">%s</td><td></td></tr>',
+        num(total), dur, num(total / dur))
+    h[#h + 1] = '</tbody></table>'
+    return table.concat(h, '\n')
+end
+
+function graph.html(f)
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local dealt, dealt_total = rows_for(f, 'dealt', dur)
+    local taken, taken_total = rows_for(f, 'taken', dur)
+    local healed, healed_total = rows_for(f, 'healed', dur)
+    local title = esc(f.target_name or 'Fight')
+    local mins = 'Entire Fight ' .. string.format('%d:%02d', math.floor(dur / 60), dur % 60)
+    if f.session then
+        mins = mins:gsub('Entire Fight', 'Session')
+        local st = f.session
+        mins = mins .. string.format(
+            ' &middot; kills %d (%.0f/hr) &middot; EP %d ' ..
+            '(%.0f/hr) &middot; downtime %ds (%.0f%%)',
+            st.kills or 0, st.kills_per_hour or 0, st.ep or 0,
+            st.ep_per_hour or 0, st.downtime_secs or 0,
+            st.downtime_pct or 0)
+    end
+
+    -- Deaths tab
+    local dh = {'<table><thead><tr><th>Time</th><th>Name</th>' ..
+        '<th>Cause</th></tr></thead><tbody>'}
+    if #f.deaths == 0 then
+        dh[#dh + 1] = '<tr><td colspan="3">No deaths. Clean.</td></tr>'
+    end
+    for _, d in ipairs(f.deaths) do
+        dh[#dh + 1] = string.format('<tr><td>%s</td><td>%s</td>' ..
+            '<td>%s</td></tr>', esc(d.at), esc(d.name), esc(d.cause))
+    end
+    dh[#dh + 1] = '</tbody></table>'
+
+    -- Buffs tab (your buffs; party buffs are not observable)
+    local bh = {'<p class="note">Your buff uptime this fight ' ..
+        '(party/trust buffs are not visible to the addon).</p>' ..
+        '<table><thead><tr><th>Buff</th><th class="amt">Uptime</th>' ..
+        '</tr></thead><tbody>'}
+    local brows = {}
+    for name, secs in pairs(f.buff_secs or {}) do
+        brows[#brows + 1] = {name = name, secs = secs}
+    end
+    table.sort(brows, function(a, b) return a.secs > b.secs end)
+    if #brows == 0 then
+        bh[#bh + 1] = '<tr><td colspan="2">No buff data.</td></tr>'
+    end
+    for _, b in ipairs(brows) do
+        local p = math.min(100, b.secs * 100 /
+            math.max(1, f.sample_secs or dur))
+        bh[#bh + 1] = string.format(
+            '<tr><td>%s</td><td class="amt">' ..
+            '<span class="pct">%.1f%%</span>' ..
+            '<span class="barwrap"><span class="bar" ' ..
+            'style="width:%.1f%%;background:#7cb342"></span></span>' ..
+            '<span class="amtv">%ds</span></td></tr>',
+            esc(b.name), p, p, b.secs)
+    end
+    bh[#bh + 1] = '</tbody></table>'
+
+    local data = string.format(
+        '{"dur":%d,"dealt":%s,"taken":%s,"healed":%s}',
+        dur, series_json(dealt, dur), series_json(taken, dur),
+        series_json(healed, dur))
+    local fight_json = graph.json(f)
+
+    local tpl = [==[<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>BattleCoach - __TITLE__</title>
+<style>
+body{background:#111;color:#ddd;font-family:Segoe UI,Arial,sans-serif;margin:0}
+header{background:#0d2133;padding:14px 20px}
+header h1{margin:0;font-size:22px;color:#fff}
+header .sub{color:#7ee787;font-size:14px}
+nav{background:#1a1a1a;padding:8px 20px;border-bottom:1px solid #333}
+nav button{background:none;border:0;color:#aaa;font-size:15px;
+ padding:6px 12px;cursor:pointer}
+nav button.on{color:#fff;border-bottom:2px solid #7ec8f7}
+main{padding:16px 20px;max-width:1280px;margin:auto}
+.legend{font-size:13px;margin:6px 0}
+.legend span{cursor:pointer;margin-right:14px;color:#888}
+.legend span.on{color:#ddd}
+canvas{width:100%;height:340px;background:#161616;border:1px solid #2a2a2a}
+table{width:100%;border-collapse:collapse;margin-top:14px;font-size:14px}
+th{color:#999;text-align:left;padding:6px 8px;border-bottom:1px solid #333}
+td{padding:5px 8px;border-bottom:1px solid #222}
+.parse{color:#e87fb1;text-align:center}
+.amt{width:46%}
+.pct{display:inline-block;width:64px}
+.barwrap{display:inline-block;width:55%;height:16px;background:#222;
+ vertical-align:middle;margin-right:8px}
+.bar{display:block;height:16px}
+.dps{color:#b7e07a}
+tr.total td{font-weight:bold;border-top:2px solid #444}
+.note{color:#999}
+footer{color:#666;font-size:12px;padding:12px 20px}
+</style></head><body>
+<header><h1>__TITLE__</h1>
+<div class="sub">__MINS__ &middot; BattleCoach party parse</div>
+</header>
+<nav id="tabs">
+<button data-t="dealt" class="on">Damage Done</button>
+<button data-t="taken">Damage Taken</button>
+<button data-t="healed">Healing</button>
+<button data-t="deaths">Deaths</button>
+<button data-t="buffs">Buffs</button>
+<button data-t="timeline">Timeline</button>
+</nav>
+<main>
+<div id="graphwrap">
+<div class="legend" id="legend"></div>
+<canvas id="cv" width="1240" height="340"></canvas>
+</div>
+<div id="tab-dealt">__DEALT_TABLE__</div>
+<div id="tab-taken" style="display:none">__TAKEN_TABLE__</div>
+<div id="tab-healed" style="display:none">__HEALED_TABLE__</div>
+<div id="tab-deaths" style="display:none">__DEATHS_TABLE__</div>
+<div id="tab-buffs" style="display:none">__BUFFS_TABLE__</div>
+<div id="tab-timeline" style="display:none"></div>
+<div id="comparebox" style="margin-top:18px;border-top:1px solid #333;padding-top:12px">
+<h3>Compare another fight</h3>
+<p class="note">Upload a second fight.json (e.g. last Aminon kill) - total DPS overlay + per-player deltas. Kill speed = duration + total DPS.</p>
+<input type="file" id="cmpfile" accept=".json,application/json">
+<div id="cmpout"></div></div>
+</main>
+<footer>Battlecoach: for all your Mrsnafu needs &middot;
+Graph = 10s rolling DPS per second bucket. Click legend names to
+toggle lines. Active = seconds dealing/healing damage.</footer>
+<script>
+var DATA=__DATA__; var FIGHT=__FIGHT__; var CMP=null;
+var cur='dealt', shown={};
+function rolling(d){var o=[],s=0;for(var i=0;i<d.length;i++){s+=d[i];
+ if(i>=10)s-=d[i-10];o.push(s/Math.min(10,i+1));}return o;}
+function fmtT(s){return Math.floor(s/60)+':'+('0'+(s%60)).slice(-2);}
+function draw(){
+ var series=DATA[cur]||[],cv=document.getElementById('cv'),
+ ctx=cv.getContext('2d'),W=cv.width,H=cv.height,
+ L=64,R=16,T=14,B=30;
+ ctx.clearRect(0,0,W,H);
+ var lines=series.map(function(s){return{name:s.name,color:s.color,
+   d:rolling(s.data)};});
+ var max=1;if(CMP)rolling(CMP.total_b||[]).forEach(function(v){if(v>max)max=v;});lines.forEach(function(l){if(shown[cur+':'+l.name]===false)return;
+   l.d.forEach(function(v){if(v>max)max=v;});});
+ ctx.strokeStyle='#333';ctx.fillStyle='#888';ctx.font='12px Segoe UI';
+ for(var g=0;g<=4;g++){var y=T+(H-T-B)*g/4,v=max*(1-g/4);
+  ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(W-R,y);ctx.stroke();
+  ctx.fillText(v>=1000?Math.round(v/100)/10+'k':Math.round(v),8,y+4);}
+ var step=DATA.dur>240?60:(DATA.dur>90?30:10);
+ for(var t=0;t<=DATA.dur;t+=step){var x=L+(W-L-R)*t/Math.max(1,DATA.dur);
+  ctx.fillText(fmtT(t),x-12,H-8);}
+ (FIGHT.phases||[]).forEach(function(ph){var x=L+(W-L-R)*ph.at/Math.max(1,DATA.dur);
+  ctx.strokeStyle='#fdd835';ctx.setLineDash([4,4]);ctx.beginPath();
+  ctx.moveTo(x,T);ctx.lineTo(x,H-B);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#fdd835';ctx.fillText(ph.name,x+3,T+12);ctx.fillStyle='#888';});
+ if(CMP&&cur=='dealt'){var cd=rolling(CMP.total_b||[]);
+  ctx.strokeStyle='#ffffff';ctx.setLineDash([6,4]);ctx.lineWidth=1.6;ctx.beginPath();
+  cd.forEach(function(v,i){var x=L+(W-L-R)*i/Math.max(1,DATA.dur-1),
+   y=T+(H-T-B)*(1-v/max);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+  ctx.stroke();ctx.setLineDash([]);}
+ lines.forEach(function(l){
+  if(shown[cur+':'+l.name]===false)return;
+  ctx.strokeStyle=l.color;ctx.lineWidth=l.name=='Total'?2.2:1.4;
+  ctx.beginPath();
+  l.d.forEach(function(v,i){var x=L+(W-L-R)*i/Math.max(1,DATA.dur-1),
+   y=T+(H-T-B)*(1-v/max);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+  ctx.stroke();});
+ var lg=document.getElementById('legend');lg.innerHTML='';
+ series.forEach(function(s){var el=document.createElement('span');
+  var on=shown[cur+':'+s.name]!==false;
+  el.className=on?'on':'';el.style.color=on?s.color:'#666';
+  el.textContent='- '+s.name;
+  el.onclick=function(){shown[cur+':'+s.name]=!on;draw();};
+  lg.appendChild(el);});
+}
+document.getElementById('tabs').addEventListener('click',function(e){
+ if(e.target.tagName!='BUTTON')return;
+ var t=e.target.getAttribute('data-t');
+ var btns=this.querySelectorAll('button');
+ for(var i=0;i<btns.length;i++)btns[i].className=
+   btns[i]==e.target?'on':'';
+ ['dealt','taken','healed','deaths','buffs','timeline'].forEach(function(k){
+  document.getElementById('tab-'+k).style.display=k==t?'':'none';});
+ document.getElementById('graphwrap').style.display=
+  (t=='deaths'||t=='buffs'||t=='timeline')?'none':'';
+ if(t=='timeline')renderTimeline();
+ if(DATA[t]){cur=t;draw();}
+});
+function idleGaps(p){var gaps=[],start=null;
+ for(var s=0;s<FIGHT.duration;s++){var v=(p.dealt_b||[])[s]||0;
+  if(v<=0&&start===null)start=s;
+  if((v>0||s==FIGHT.duration-1)&&start!==null){var end=v>0?s:s+1;
+   if(end-start>=5)gaps.push(fmtT(start)+'-'+fmtT(end)+' ('+(end-start)+'s)');
+   start=null;}}
+ return gaps;}
+function renderTimeline(){
+ var h='<h3>Phases</h3>';
+ if(!(FIGHT.phases||[]).length)h+='<p class="note">No phase markers. In game: //coach phase Aminon 75% (any label) at each phase change.</p>';
+ else{h+='<table><tr><th>At</th><th>Phase</th><th>Phase DPS (to next)</th></tr>';
+  FIGHT.phases.forEach(function(ph,i){
+   var end=i+1<FIGHT.phases.length?FIGHT.phases[i+1].at:FIGHT.duration,tot=0;
+   (FIGHT.party||[]).forEach(function(p){for(var s=ph.at;s<end;s++)tot+=(p.dealt_b||[])[s]||0;});
+   h+='<tr><td>'+fmtT(ph.at)+'</td><td>'+ph.name+'</td><td>'+Math.round(tot/Math.max(1,end-ph.at))+'</td></tr>';});
+  h+='</table>';}
+ h+='<h3>Idle gaps per player (5s+ no damage)</h3><table><tr><th>Name</th><th>Gaps</th></tr>';
+ (FIGHT.party||[]).forEach(function(p){var g=idleGaps(p);
+  h+='<tr><td>'+p.name+'</td><td>'+(g.length?g.join(', '):'none')+'</td></tr>';});
+ h+='</table><h3>WS / dispels / spikes / deaths</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
+ (FIGHT.events||[]).forEach(function(ev){
+  h+='<tr><td>'+fmtT(ev.at)+'</td><td>'+ev.kind+'</td><td>'+ev.who+'</td><td>'+ev.detail+'</td><td>'+(ev.amt||'')+'</td></tr>';});
+ if(!(FIGHT.events||[]).length)h+='<tr><td colspan="5">No timeline events recorded.</td></tr>';
+ h+='</table>';
+ document.getElementById('tab-timeline').innerHTML=h;
+}
+document.getElementById('cmpfile').onchange=function(){
+ var file=this.files[0];if(!file)return;
+ file.text().then(function(t){try{var o=JSON.parse(t);
+  var tb=[];for(var s=0;s<o.duration;s++){var v=0;
+   (o.party||[]).forEach(function(p){v+=(p.dealt_b||[])[s]||0;});tb.push(v);}
+  CMP={data:o,total_b:tb};
+  var curTot=0;(FIGHT.party||[]).forEach(function(p){curTot+=p.dealt||0;});
+  var cmpTot=0;(o.party||[]).forEach(function(p){cmpTot+=p.dealt||0;});
+  var h='<p>Kill speed: this '+fmtT(FIGHT.duration)+' ('+Math.round(curTot/FIGHT.duration)+
+   ' DPS) vs compare '+fmtT(o.duration)+' ('+Math.round(cmpTot/o.duration)+' DPS), delta '+
+   (FIGHT.duration-o.duration)+'s. White dashed = compare total.</p>';
+  h+='<table><tr><th>Name</th><th>This DPS</th><th>Compare DPS</th><th>Delta</th></tr>';
+  var byName={};(o.party||[]).forEach(function(p){byName[p.name]=p;});
+  (FIGHT.party||[]).forEach(function(p){var c=byName[p.name];
+   var a=p.dealt/FIGHT.duration,b=c?c.dealt/o.duration:0;
+   h+='<tr><td>'+p.name+'</td><td>'+Math.round(a)+'</td><td>'+(c?Math.round(b):'-')+
+    '</td><td>'+(c?Math.round(a-b):'-')+'</td></tr>';});
+  h+='</table>';
+  document.getElementById('cmpout').innerHTML=h;draw();
+ }catch(e){document.getElementById('cmpout').innerHTML='<p class="note">'+e.message+'</p>';}});
+};
+draw();
+</script></body></html>
+]==]
+    tpl = tpl:gsub('__TITLE__', title)
+    tpl = tpl:gsub('__MINS__', mins)
+    tpl = tpl:gsub('__DEALT_TABLE__', function()
+        return table_html(dealt, dealt_total, dur, 'DPS') end)
+    tpl = tpl:gsub('__TAKEN_TABLE__', function()
+        return table_html(taken, taken_total, dur, 'Taken/s') end)
+    tpl = tpl:gsub('__HEALED_TABLE__', function()
+        return table_html(healed, healed_total, dur, 'HPS') end)
+    tpl = tpl:gsub('__DEATHS_TABLE__', function()
+        return table.concat(dh, '\n') end)
+    tpl = tpl:gsub('__BUFFS_TABLE__', function()
+        return table.concat(bh, '\n') end)
+    tpl = tpl:gsub('__DATA__', function() return data end)
+    tpl = tpl:gsub('__FIGHT__', function() return fight_json end)
+    return tpl
+end
+
+-- Fight JSON for the XIchecklist compare site charts page.
+function graph.json(f)
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local function buckets(b)
+        local d = {}
+        for sec = 0, dur - 1 do d[#d + 1] = num(b and b[sec] or 0) end
+        return '[' .. table.concat(d, ',') .. ']'
+    end
+    local party = {}
+    for _, p in pairs(f.party or {}) do
+        party[#party + 1] = string.format(
+            '{"name":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
+            '"active_secs":%s,"deaths":%s,"dealt_b":%s,' ..
+            '"taken_b":%s,"healed_b":%s}',
+            jesc(p.name), num(p.dealt), num(p.taken), num(p.healed),
+            num(p.active_secs), num(p.deaths), buckets(p.dealt_b),
+            buckets(p.taken_b), buckets(p.healed_b))
+    end
+    local deaths = {}
+    for _, d in ipairs(f.deaths or {}) do
+        deaths[#deaths + 1] = string.format(
+            '{"at":%s,"name":%s,"cause":%s}',
+            jesc(d.at), jesc(d.name), jesc(d.cause))
+    end
+    local buffs = {}
+    for name, secs in pairs(f.buff_secs or {}) do
+        buffs[#buffs + 1] = jesc(name) .. ':' .. num(secs)
+    end
+    local phases = {}
+    for _, ph in ipairs(f.phases or {}) do
+        phases[#phases + 1] = string.format('{"at":%s,"name":%s}',
+            num(ph.at), jesc(ph.name))
+    end
+    local events = {}
+    for _, ev in ipairs(f.graph_events or {}) do
+        events[#events + 1] = string.format(
+            '{"at":%s,"kind":%s,"who":%s,"detail":%s,"amt":%s}',
+            num(ev.at), jesc(ev.kind), jesc(ev.who),
+            jesc(ev.detail), num(ev.amt))
+    end
+    local session = 'null'
+    if f.session then
+        local st = f.session
+        session = string.format(
+            '{"kills":%s,"kills_per_hour":%.1f,"ep":%s,' ..
+            '"ep_per_hour":%.1f,"downtime_secs":%s,' ..
+            '"downtime_pct":%.1f,"longest_gap_secs":%s,' ..
+            '"active_secs":%s}',
+            num(st.kills), st.kills_per_hour or 0, num(st.ep),
+            st.ep_per_hour or 0, num(st.downtime_secs),
+            st.downtime_pct or 0, num(st.longest_gap_secs),
+            num(st.active_secs))
+    end
+    return string.format(
+        '{"version":1,"target":%s,"category":%s,"zone":%s,' ..
+        '"duration":%d,"started":%d,"session":%s,' ..
+        '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
+        '"phases":[%s],"events":[%s]}',
+        jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
+        jesc(f.zone or ''), dur, f.start or 0, session,
+        num(f.sample_secs or dur), table.concat(party, ','),
+        table.concat(deaths, ','), table.concat(buffs, ','),
+        table.concat(phases, ','), table.concat(events, ','))
+end
+
+return graph

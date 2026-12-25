@@ -1,0 +1,2025 @@
+--[[
+BattleCoach v1.8.0
+Logs a fight as it happens, then gives a post-fight report with
+plain strategy recommendations based only on what was observed.
+
+Commands:
+  //coach              toggle panel
+  //coach on|off       show/hide panel
+  //coach report       print last/current fight report
+  //coach log [n]      print last n timeline events (default 20)
+  //coach start|stop   force fight start / end + report
+  //coach reset        clear current fight
+  //coach auto on|off  auto report when a fight ends (default on)
+  //coach live on|off  live mid-fight alerts (default on)
+  //coach aoe [on|off|demo|ring N|cone N|clear|cal ...]
+  //coach graph [export|open]  FFLogs-style party DPS HTML
+  //coach upload [now]  upload last fight to checklist charts
+  //coach upload auto on|off  auto-upload at fight end (45s+)
+  //coach upload status  last upload result
+  //coach category <name|auto|list>  tag category (auto = detect)
+  //coach ep start|stop|status  Exemplar session aggregate
+  //coach update [check|auto on|off]  GitHub auto-update
+  //coach help
+]]
+
+_addon.name = 'BattleCoach'
+_addon.author = 'Bruno'
+_addon.version = '1.8.0'
+_addon.commands = {'battlecoach', 'coach', 'blog'}
+
+local res = require('resources')
+local texts = require('texts')
+local config = require('config')
+
+local defaults = {
+    visible = true,
+    auto_report = true,
+    upload_auto = true,
+    upload_min_secs = 45,
+    category = '', -- manual tag; '' = auto-detect
+    live = true,
+    aoe = true,
+    aoe_cal = {fov = 95, pitch = 32, cam = 7.5, rot = 5, ver = 3},
+    pos = {x = 420, y = 120},
+    font_ver = 2,
+    text = {font = 'Segoe UI', size = 12, alpha = 255,
+            red = 255, green = 255, blue = 255},
+    bg = {alpha = 170, red = 12, green = 16, blue = 10, visible = true},
+    flags = {draggable = true, bold = false},
+    padding = 8,
+}
+local settings = config.load(defaults)
+-- v1.3.7: bigger, cleaner font. Saved settings would otherwise keep
+-- Consolas 10 forever, so migrate once (font_ver stamp).
+if settings.font_ver ~= 2 then
+    settings.font_ver = 2
+    settings.text = settings.text or {}
+    settings.text.font = 'Segoe UI'
+    settings.text.size = 12
+    settings.padding = 8
+    settings:save()
+end
+
+local box = texts.new('${body}', settings)
+box.body = 'BattleCoach'
+
+local WS_MISS = {[188]=true, [324]=true, [659]=true}
+local DEATH_MSG = {[6]=true, [20]=true, [113]=true, [406]=true,
+                   [605]=true, [646]=true}
+local WEAR_MSG = {[64]=true, [204]=true, [206]=true, [350]=true,
+                  [531]=true, [341]=true, [342]=true}
+local ENFEEBLE_LAND = {[236]=true, [237]=true, [268]=true, [271]=true}
+local RESIST_MSG = {[75]=true, [85]=true, [284]=true,
+                    [653]=true, [654]=true}
+
+-- Status effects worth flagging when they land on you.
+local BAD_STATUS = {}
+for _, n in ipairs({
+    'Silence', 'Amnesia', 'Paralysis', 'Petrification', 'Sleep',
+    'Stun', 'Terror', 'Charm', 'Doom', 'Curse', 'Plague',
+    'Disease', 'Slow', 'Elegy', 'Blindness', 'Poison', 'Bio',
+    'Dia', 'Weight', 'Bind', 'Accuracy Down', 'Attack Down',
+    'Defense Down', 'Evasion Down', 'Magic Def. Down',
+}) do BAD_STATUS[n:lower()] = true end
+
+-- Enemy self-buffs that make Dispel / Finale worth a slot.
+local DISPEL_WORTHY = {}
+for _, n in ipairs({
+    'Protect', 'Shell', 'Haste', 'Stoneskin', 'Phalanx', 'Regen',
+    'Refresh', 'Blink', 'Aquaveil', 'Ice Spikes', 'Shock Spikes',
+    'Blaze Spikes', 'Enfire', 'Enblizzard', 'Enaero', 'Enstone',
+    'Enthunder', 'Enwater', 'Barfire', 'Barblizzard', 'Baraero',
+    'Barstone', 'Barthunder', 'Barwater', 'Barsleep', 'Barparalyze',
+    'Barblind', 'Barsilence', 'Barpetrify', 'Barpoison',
+    'Shellra', 'Protectra', 'Hastega', 'Regen II', 'Regen III',
+    'Regen IV', 'Regen V', 'Protect II', 'Protect III',
+    'Protect IV', 'Protect V', 'Shell II', 'Shell III',
+    'Shell IV', 'Shell V', 'Haste II',
+}) do DISPEL_WORTHY[n:lower()] = true end
+
+-- Buffs whose uptime actually moves your damage / survival.
+local KEY_BUFF = {}
+for _, n in ipairs({
+    'Haste', 'March', 'Minuet', 'Madrigal', 'Chaos Roll',
+    'Samurai Roll', 'Fighter\'s Roll', 'Rogue\'s Roll',
+    'Corsair\'s Roll', 'Magus\'s Roll', 'Gallant\'s Roll',
+    'Protect', 'Shell', 'Stoneskin', 'Phalanx', 'Regen',
+    'Refresh', 'Berserk', 'Last Resort', 'Hasso', 'Seigan',
+    'Counterstance', 'Innundation', 'Dia', 'Geo-Haste',
+    'Indi-Haste', 'Boost-STR', 'Boost-DEX', 'Boost-AGI',
+    'Boost-VIT', 'Boost-INT', 'Boost-MND', 'Boost-CHR',
+    'Sublimation: Activated', 'Composure', 'Temper',
+    'Enfire', 'Enblizzard', 'Enaero', 'Enstone', 'Enthunder',
+    'Enwater', 'Endark', 'Enlight', 'Auspice', 'Stalwart',
+    'Bravera', 'Fighter\'s Roll',
+}) do KEY_BUFF[n:lower()] = true end
+
+local F
+local last_fight = nil
+local EP = nil -- v1.7 Exemplar session aggregate
+local tp_cache, tp_cache_at = 0, 0
+
+local function new_fight(now)
+    return {
+        active = false, start = now or os.time(), ended = nil,
+        last_combat = 0, target_name = nil, target_id = nil,
+        events = {}, dealt = 0, taken = 0, healed = 0,
+        melee_hit = 0, melee_miss = 0, ranged_hit = 0,
+        ranged_miss = 0, ws = {}, ws_miss = 0, ws_tp_sum = 0,
+        tp_overcap_secs = 0, tp_full_secs = 0,
+        by_dealt = {}, by_taken = {}, enemy_moves = {},
+        enemy_spells = {}, enemy_buff_casts = 0,
+        enemy_buff_names = {}, debuffs_on_me = {},
+        debuff_resisted = 0, buff_secs = {}, sample_secs = 0,
+        last_sample = 0, deaths = {}, hate_flips = 0,
+        hate_holder = nil, hate_src = nil, hate_mob_id = nil,
+        hate_on_me_secs = 0, hate_obs = {}, last_enemy_id = nil,
+        last_enemy_at = 0,
+        max_hit_taken = 0, max_hit_name = nil,
+        low_hp_secs = 0, min_hpp = 100, dispels = 0,
+        silences = 0, stuns = 0, cures_cast = 0,
+        interrupts = 0, skillchains = 0, sc_damage = 0,
+        mobs = {}, -- enemy ids involved in THIS fight
+        party = {}, -- v1.4 graph: per-friendly buckets
+        phases = {}, graph_events = {}, -- Aminon analysis
+        enemies = {}, category = nil, zone = nil, zone_id = nil,
+        important = false,
+    }
+end
+F = new_fight()
+
+local function chat(msg)
+    windower.add_to_chat(207, 'BattleCoach: ' .. msg)
+end
+
+-- v1.2 live coaching: chat alert + flashing panel banner,
+-- per-trigger cooldowns so it coaches instead of spamming.
+local log_event -- forward (defined below)
+local alert_at = {}
+local flash_text, flash_until = nil, 0
+local function live_alert(key, msg, cooldown)
+    if not settings.live or not F.active then return end
+    local now = os.clock()
+    if alert_at[key] and now - alert_at[key] < (cooldown or 15) then
+        return
+    end
+    alert_at[key] = now
+    flash_text, flash_until = msg, now + 4
+    windower.add_to_chat(123, '>> BattleCoach LIVE: ' .. msg)
+    log_event('LIVE: ' .. msg)
+end
+
+local function buff_name(id)
+    local b = res and res.buffs and res.buffs[id]
+    return (b and (b.en or b.english)) or ('buff ' .. tostring(id))
+end
+
+local function mob_name(id)
+    if not id then return '?' end
+    local ok, mob = pcall(windower.ffxi.get_mob_by_id, id)
+    if ok and mob and mob.name then return mob.name end
+    return 'mob ' .. tostring(id)
+end
+
+local function get_mob(id)
+    if not id then return nil end
+    local ok, mob = pcall(windower.ffxi.get_mob_by_id, id)
+    if ok then return mob end
+    return nil
+end
+
+local function get_mob_by_index_safe(index)
+    if not index then return nil end
+    local ok, mob = pcall(windower.ffxi.get_mob_by_index, index)
+    if ok then return mob end
+    return nil
+end
+
+local function is_party_member(id)
+    local ok, party = pcall(windower.ffxi.get_party)
+    if not ok or not party then return false end
+    for _, m in pairs(party) do
+        if type(m) == 'table' and m.mob and m.mob.id == id then
+            return true
+        end
+    end
+    return false
+end
+
+-- Trusts are NPCs (spawn_type 14, in_party) - never enemies.
+-- Pets / charmed mobs fighting for you are not enemies either.
+local function is_enemy(id)
+    local mob = get_mob(id)
+    if not mob or not mob.is_npc then return false end
+    if mob.spawn_type == 14 or mob.in_party or mob.in_alliance then
+        return false
+    end
+    if mob.charmed then return false end
+    if is_party_member(id) then return false end
+    local me = windower.ffxi.get_player()
+    if me and me.pet_index and mob.index == me.pet_index then
+        return false
+    end
+    return true
+end
+
+local function is_npc(id) return is_enemy(id) end
+
+-- v1.3.5: only OUR fights. A mob counts as involved when it is
+-- claimed by me/party/alliance, is my engaged (battle) target, is
+-- already tracked in this fight, is looking at a friendly, or just
+-- hit / was hit by me, party, trusts or pets. Someone else's mob
+-- doing its thing nearby is ignored completely.
+local function friendly_ids()
+    local ids = {}
+    local me = windower.ffxi.get_player()
+    if me and me.id then ids[me.id] = true end
+    local ok, party = pcall(windower.ffxi.get_party)
+    if ok and party then
+        local function scan(tbl)
+            for _, m in pairs(tbl) do
+                if type(m) == 'table' then
+                    if m.mob and m.mob.id then
+                        ids[m.mob.id] = true
+                        if m.mob.pet_index then
+                            local pet = get_mob_by_index_safe(
+                                m.mob.pet_index)
+                            if pet and pet.id then ids[pet.id] = true end
+                        end
+                    else
+                        scan(m) -- alliance groups nest one level
+                    end
+                end
+            end
+        end
+        scan(party)
+    end
+    if me and me.pet_index then
+        local pet = get_mob_by_index_safe(me.pet_index)
+        if pet and pet.id then ids[pet.id] = true end
+    end
+    return ids
+end
+
+local function is_friendly(id, ids)
+    if not id then return false end
+    if ids and ids[id] then return true end
+    local mob = get_mob(id)
+    if mob and (mob.in_party or mob.in_alliance) then return true end
+    return false
+end
+
+local function engaged_target_id()
+    local ok, bt = pcall(windower.ffxi.get_mob_by_target, 'bt')
+    if ok and bt and bt.id and is_enemy(bt.id) then return bt.id end
+    local me = windower.ffxi.get_player()
+    if me and me.status == 1 then
+        local ok2, t = pcall(windower.ffxi.get_mob_by_target, 't')
+        if ok2 and t and t.id and is_enemy(t.id) then return t.id end
+    end
+    return nil
+end
+
+local function mob_involved(id, ids)
+    if not id or not is_enemy(id) then return false end
+    if F.active and F.mobs and F.mobs[id] then return true end
+    local mob = get_mob(id)
+    if mob and mob.claim_id and mob.claim_id ~= 0
+       and ids and ids[mob.claim_id] then
+        return true
+    end
+    if engaged_target_id() == id then return true end
+    if mob and mob.target_index and mob.target_index > 0 then
+        local holder = get_mob_by_index_safe(mob.target_index)
+        if holder and is_friendly(holder.id, ids) then return true end
+    end
+    return false
+end
+
+-- v1.3 AoE visual tracker module (aoe.lua beside this file).
+local aoe_mod = nil
+do
+    local ok, mod = pcall(dofile,
+        (windower.addon_path or '') .. 'aoe.lua')
+    if ok and type(mod) == 'table' then
+        aoe_mod = mod
+        aoe_mod.init({settings = settings, chat = chat,
+                      is_enemy = is_enemy})
+    end
+end
+
+-- v1.4 FFLogs-style party graph module (graph.lua beside this file).
+local graph_mod = nil
+do
+    local ok, mod = pcall(dofile,
+        (windower.addon_path or '') .. 'graph.lua')
+    if ok and type(mod) == 'table' then graph_mod = mod end
+end
+
+-- v1.8 GitHub auto-update (updater.lua beside this file, shared with
+-- melodiel/stats). Lua files only - config, keys, data and the upload
+-- helper are never auto-updated. Stub keeps //coach update answering
+-- if updater.lua is missing.
+local updater_mod = select(2, pcall(dofile,
+    (windower.addon_path or '') .. 'updater.lua'))
+if type(updater_mod) ~= 'table' or not updater_mod.init then
+    updater_mod = {
+        init = function() end,
+        command = function()
+            chat('updater.lua is missing from addons/battlecoach/ - '
+                .. 'reinstall it to enable updates.')
+        end,
+    }
+end
+
+local function clock()
+    if not F.active then return 0 end
+    return math.max(0, os.time() - F.start)
+end
+
+local function stamp()
+    local s = clock()
+    return string.format('%d:%02d', math.floor(s / 60), s % 60)
+end
+
+log_event = function(text)
+    F.events[#F.events + 1] = stamp() .. ' ' .. text
+    if #F.events > 600 then table.remove(F.events, 1) end
+end
+
+local function add_to(tbl, name, dmg)
+    local e = tbl[name]
+    if not e then e = {count = 0, total = 0, max = 0}; tbl[name] = e end
+    e.count = e.count + 1
+    e.total = e.total + (dmg or 0)
+    if (dmg or 0) > e.max then e.max = dmg end
+    return e
+end
+
+-- v1.4: per-friendly (you/party/trust/pet) damage buckets.
+local function party_entry(id)
+    local name = mob_name(id)
+    local e = F.party[id]
+    if not e then
+        e = {name = name, dealt = 0, taken = 0, healed = 0,
+             dealt_b = {}, taken_b = {}, healed_b = {},
+             active_secs = 0, active_b = {}, deaths = 0}
+        F.party[id] = e
+    end
+    e.name = name
+    return e
+end
+local function ep_party_add(id, metric, amt)
+    local e = EP.party[id]
+    if not e then
+        e = {name = mob_name(id), dealt = 0, taken = 0, healed = 0,
+             dealt_b = {}, taken_b = {}, healed_b = {},
+             active_secs = 0, active_b = {}, deaths = 0}
+        EP.party[id] = e
+    end
+    e.name = mob_name(id)
+    local sec = math.max(0, os.time() - EP.start)
+    e[metric] = e[metric] + amt
+    local b = e[metric .. '_b']
+    b[sec] = (b[sec] or 0) + amt
+    if metric ~= 'taken' and not e.active_b[sec] then
+        e.active_b[sec] = true
+        e.active_secs = e.active_secs + 1
+    end
+end
+local function party_add(id, metric, amt)
+    if not id or not amt or amt <= 0 then return end
+    if EP then ep_party_add(id, metric, amt) end
+    if not F.active then return end
+    local e = party_entry(id)
+    local sec = math.max(0, os.time() - F.start)
+    e[metric] = e[metric] + amt
+    local b = e[metric .. '_b']
+    b[sec] = (b[sec] or 0) + amt
+    if metric ~= 'taken' and not e.active_b[sec] then
+        e.active_b[sec] = true
+        e.active_secs = e.active_secs + 1
+    end
+end
+
+local function graph_event(kind, who, detail, amt)
+    if not F.active then return end
+    F.graph_events[#F.graph_events + 1] = {
+        at = math.max(0, os.time() - F.start), kind = kind,
+        who = who or '', detail = detail or '', amt = amt or 0}
+    if #F.graph_events > 800 then table.remove(F.graph_events, 1) end
+end
+
+
+-- v1.6 categories + auto-upload filter. Auto-upload only important
+-- named bosses / arena content; EP/trash chains stay local unless
+-- //coach upload forces them. Manual //coach category <name> tags
+-- (and auto-uploads) until //coach category auto.
+local CATEGORIES = {'Ambuscade','Dynamis Divergence','Geas Fete',
+    'High Tier BF','Limbus','Master Trials','Odyssey','Omen',
+    'Sortie','Exemplar','Other'}
+local CAT_ALIAS = {sortie='Sortie', dynamis='Dynamis Divergence',
+    dyna='Dynamis Divergence', divergence='Dynamis Divergence',
+    omen='Omen', geas='Geas Fete', geasfete='Geas Fete',
+    escha='Geas Fete', aeonic='Geas Fete', limbus='Limbus',
+    odyssey='Odyssey', htmb='High Tier BF', hightier='High Tier BF',
+    hightierbf='High Tier BF', ambuscade='Ambuscade',
+    ambu='Ambuscade', master='Master Trials',
+    mastertrials='Master Trials', mt='Master Trials',
+    other='Other', ep='Exemplar', exemplar='Exemplar',
+    trash='Other', domain='Other'}
+local function canon_category(name)
+    if not name then return nil end
+    local k = tostring(name):lower():gsub('[^%a]+','')
+    for alias, cat in pairs(CAT_ALIAS) do
+        if k == alias:gsub('[^%a]+','') then return cat end
+    end
+    for _, cat in ipairs(CATEGORIES) do
+        if k == cat:lower():gsub('[^%a]+','') then return cat end
+    end
+    return nil
+end
+-- Named bosses by category (lowercase). Arena categories
+-- (Omen/HTMB/Ambuscade) auto-upload on zone alone; the rest need
+-- a named boss so trash chains in the same zone stay local.
+local BOSSES = {
+ ['Sortie'] = {'aminon','dhartok','gartell','triboulex','aita',
+  'degei','skomora','leshonn','ghatjot'},
+ ['Odyssey'] = {'bumba','ngai','kalunga','mboze','ongo','xevioso',
+  'arebati','gogmagog','dealan-dhe','marmorkrebs','henwen',
+  'uragnite','sengann','bztavian','triboulex'},
+ ['Dynamis Divergence'] = {'disjoined galka','disjoined elvaan',
+  'disjoined hume','disjoined mithra','disjoined tarutaru',
+  'aurix','obstatrix','halphas','arch archon','fete'},
+ ['Omen'] = {'kei','kyou','gin','fu','ou','glassy craver',
+  'glassy gorger','glassy thinker','sweetwater','caturae'},
+ ['Geas Fete'] = {'schah','albuch','vinipata','zerde','yakshi',
+  'duke vepar','pazuzu','woc','warder of courage','kouryu',
+  'maju','yakushi','naga raja','syou','azeban','mireu',
+  'sarsaok','tumult curator','erythros','neak','jailer of love',
+  'absolute virtue','pandemonium warden'},
+ ['Limbus'] = {'proto-ultima','proto-omega','arch ultima',
+  'arch omega','ultima','omega'},
+ ['High Tier BF'] = {'ark angel','divine might','shadow lord','kam\'lanaut',
+  'eald\'narche','primal','odin','alexander','lilith','cait sith',
+  'fenrir','diabolos','bahamut','omega','ultima','tenzen',
+  'shantotto','maat','avesta','lady lilith','high tier'},
+ ['Master Trials'] = {'ark angel','master trial','shinryu',
+  'warder of courage','tumult curator','absolute virtue',
+  'pandemonium warden','jailer of love','kouryu'},
+}
+local ZONE_CAT = {
+ {'ra\'kaznar','Sortie'}, {'walk of echoes','Odyssey'},
+ {'dynamis','Dynamis Divergence'}, {'reisenjima henge','Omen'},
+ {'maquette abdhaljs','Ambuscade'}, {'escha','Geas Fete'},
+ {'temenos','Limbus'}, {'apollyon','Limbus'},
+ {'la\'loff','High Tier BF'}, {'celestial nexus','High Tier BF'},
+ {'stellar fulcrum','High Tier BF'}, {'throne room','High Tier BF'},
+ {'qu\'bia arena','High Tier BF'}, {'balga','High Tier BF'},
+ {'waughroom','High Tier BF'}, {'horlais peak','High Tier BF'},
+}
+local ARENA_CAT = {Omen=true, ['High Tier BF']=true,
+    Ambuscade=true, ['Master Trials']=true}
+local function current_zone()
+    local ok, info = pcall(windower.ffxi.get_info)
+    local zid = ok and info and info.zone or nil
+    local zname = nil
+    if zid and res and res.zones then
+        local ok2, z = pcall(function() return res.zones[zid] end)
+        if ok2 and z then zname = z.en or z.english end
+    end
+    return zid, zname
+end
+-- Returns category, important(bool). Manual tag wins + important.
+local function classify_fight(f)
+    local manual = canon_category(settings.category)
+    if manual then return manual,
+        manual ~= 'Other' and manual ~= 'Exemplar' end
+    local names = {}
+    for n in pairs(f.enemies or {}) do names[#names+1] = n:lower() end
+    if f.target_name then names[#names+1] = f.target_name:lower() end
+    for _, cat in ipairs({'Sortie','Odyssey','Master Trials',
+        'Omen','Dynamis Divergence','Geas Fete','Limbus',
+        'High Tier BF'}) do
+        local bosses = BOSSES[cat] or {}
+        for _, n in ipairs(names) do
+            for _, b in ipairs(bosses) do
+                if n == b or n:find(b, 1, true) then
+                    return cat, true
+                end
+            end
+        end
+    end
+    for _, n in ipairs(names) do
+        if n:find('locus ', 1, true) or n:find('apex ', 1, true) then
+            return 'Exemplar', false
+        end
+    end
+    local zone = (f.zone or ''):lower()
+    for _, zc in ipairs(ZONE_CAT) do
+        if zone:find(zc[1], 1, true) then
+            return zc[2], ARENA_CAT[zc[2]] == true
+        end
+    end
+    return 'Other', false
+end
+local function note_enemy(f, id)
+    if not id then return end
+    local n = mob_name(id)
+    if n and not n:match('^mob %d+$') then f.enemies[n] = true end
+end
+
+local function start_fight(target_id)
+    if F.active then
+        if target_id and is_enemy(target_id) then
+            F.mobs[target_id] = true
+            note_enemy(F, target_id)
+            if not F.target_id then
+                F.target_id = target_id
+                F.target_name = mob_name(target_id)
+            end
+        end
+        return
+    end
+    local keep_auto = settings.auto_report
+    F = new_fight(os.time())
+    settings.auto_report = keep_auto
+    F.active = true
+    F.last_combat = os.time()
+    F.target_id = target_id
+    F.target_name = target_id and mob_name(target_id) or nil
+    F.zone_id, F.zone = current_zone()
+    if target_id and is_enemy(target_id) then
+        F.mobs[target_id] = true
+        note_enemy(F, target_id)
+    end
+    log_event('fight start' ..
+        (F.target_name and (' vs ' .. F.target_name) or ''))
+end
+
+-- Callers must have verified involvement (see mob_involved);
+-- touch_combat itself trusts that and tracks the mob.
+local function touch_combat(target_id)
+    if not F.active then start_fight(target_id) end
+    F.last_combat = os.time()
+    if target_id and is_npc(target_id) then
+        F.mobs[target_id] = true
+        note_enemy(F, target_id)
+        if not F.target_id then
+            F.target_id = target_id
+            F.target_name = mob_name(target_id)
+        end
+    end
+end
+
+local function pct(n, d)
+    if not d or d <= 0 then return 0 end
+    return n * 100 / d
+end
+
+local function sorted_rows(tbl, limit)
+    local rows = {}
+    for name, e in pairs(tbl) do
+        rows[#rows + 1] = {name = name, count = e.count,
+                           total = e.total, max = e.max}
+    end
+    table.sort(rows, function(a, b)
+        if a.total ~= b.total then return a.total > b.total end
+        return a.count > b.count
+    end)
+    while #rows > (limit or 5) do table.remove(rows) end
+    return rows
+end
+
+-- Recommendation rules. Every line is tied to an observed number;
+-- nothing here guesses hidden rates.
+local function recommendations(f)
+    local recs = {}
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local me = windower.ffxi.get_player()
+    local max_hp = (me and me.vitals and me.vitals.max_hp) or 0
+
+    if #f.deaths > 0 then
+        for _, d in ipairs(f.deaths) do
+            if d.me then
+                recs[#recs + 1] = 'You died (' .. d.cause ..
+                    '). Swap DT earlier / keep reraise up, and check ' ..
+                    'the biggest hits below before the next pull.'
+            end
+        end
+    end
+    if max_hp > 0 and f.max_hit_taken >= max_hp * 0.25 then
+        recs[#recs + 1] = string.format(
+            'Biggest hit taken %d (%s) = %.0f%% of your HP. ' ..
+            'DT / hybrid set for that move, or stun it.',
+            f.max_hit_taken, f.max_hit_name or '?',
+            pct(f.max_hit_taken, max_hp))
+    elseif f.taken / dur >= 150 and dur >= 30 then
+        recs[#recs + 1] = string.format(
+            'Damage taken %.0f/sec sustained. Hybrid/DT set ' ..
+            'will beat a glass TP set here.', f.taken / dur)
+    end
+    if f.low_hp_secs >= 10 then
+        recs[#recs + 1] = string.format(
+            'Spent %ds under 30%% HP (low %d%%). Earlier DT swap ' ..
+            'or a dedicated healer/trust.', f.low_hp_secs, f.min_hpp)
+    end
+
+    local spell_total, spell_dmg = 0, 0
+    for _, e in pairs(f.enemy_spells) do
+        spell_total = spell_total + e.count
+        spell_dmg = spell_dmg + e.total
+    end
+    if spell_total >= 3 and f.silences == 0 then
+        recs[#recs + 1] = string.format(
+            'Enemy cast %d spells (%d dmg) and was never silenced. ' ..
+            'Silence / Addle / stun the casts, or bring MDB/MEVA.',
+            spell_total, spell_dmg)
+    end
+    local move_total, move_dmg, worst_move, worst_dmg = 0, 0, nil, 0
+    for name, e in pairs(f.enemy_moves) do
+        move_total = move_total + e.count
+        move_dmg = move_dmg + e.total
+        if e.max > worst_dmg then worst_dmg, worst_move = e.max, name end
+    end
+    if move_total >= 4 and f.stuns == 0 and move_dmg > 0 then
+        recs[#recs + 1] = string.format(
+            'Enemy used %d TP moves (%d dmg, worst %s %d). ' ..
+            'Stun rotation / TP denial (Subtle Blow, Auspice) ' ..
+            'cuts this hard.', move_total, move_dmg,
+            worst_move or '?', worst_dmg)
+    end
+    if f.enemy_buff_casts >= 2 and f.dispels == 0 then
+        local names = {}
+        for n in pairs(f.enemy_buff_names) do names[#names + 1] = n end
+        table.sort(names)
+        recs[#recs + 1] = string.format(
+            'Enemy buffed itself %d times (%s), never dispelled. ' ..
+            'Dispel / Finale / Magic Finale slot.',
+            f.enemy_buff_casts, table.concat(names, ', '))
+    end
+    if f.hate_flips >= 3 then
+        recs[#recs + 1] = string.format(
+            'Hate flipped %d times (on you %ds). Enmity control: ' ..
+            'let tank build first, dump hate (Super Jump / ' ..
+            'Decoy / Trick Attack), or -enmity in TP set.',
+            f.hate_flips, f.hate_on_me_secs)
+    end
+
+    local swings = f.melee_hit + f.melee_miss
+    if swings >= 20 and pct(f.melee_hit, swings) < 85 then
+        recs[#recs + 1] = string.format(
+            'Melee accuracy %.0f%% (%d/%d). Accuracy TP tier, ' ..
+            'Madrigal / Hunter\'s Roll, or food swap.',
+            pct(f.melee_hit, swings), f.melee_hit, swings)
+    end
+    if #f.ws >= 3 then
+        local avg_tp = f.ws_tp_sum / #f.ws
+        if avg_tp >= 2200 then
+            recs[#recs + 1] = string.format(
+                'Average WS at %.0f TP. WS closer to 1000 unless ' ..
+                'the WS scales hard; held TP is lost WS count.',
+                avg_tp)
+        end
+    end
+    if f.tp_overcap_secs >= 15 then
+        recs[#recs + 1] = string.format(
+            'Sat at 3000 TP for %ds. WS earlier or spend on ' ..
+            'a second WS / skillchain partner.', f.tp_overcap_secs)
+    end
+    if f.ws_miss >= 2 then
+        recs[#recs + 1] = string.format(
+            '%d weapon skills missed outright. WS accuracy set / ' ..
+            'acc food before more attack.', f.ws_miss)
+    end
+
+    if f.sample_secs >= 30 then
+        local weak = {}
+        for name, secs in pairs(f.buff_secs) do
+            if KEY_BUFF[name:lower()] then
+                local p = pct(secs, f.sample_secs)
+                if p >= 20 and p < 70 then
+                    weak[#weak + 1] = string.format('%s %.0f%%', name, p)
+                end
+            end
+        end
+        table.sort(weak)
+        if #weak > 0 then
+            recs[#recs + 1] = 'Key buff uptime low: ' ..
+                table.concat(weak, ', ') ..
+                '. Reapply sooner / duration set / ask support ' ..
+                'to refresh before it drops.'
+        end
+    end
+
+    for name, e in pairs(f.debuffs_on_me) do
+        if e.count >= 2 or e.secs >= 20 then
+            recs[#recs + 1] = string.format(
+                '%s landed on you %dx (%ds total). Erase/-na, ' ..
+                'barspell, Panacea, or MEVA swap for that move.',
+                name, e.count, e.secs)
+        end
+    end
+    if f.debuff_resisted >= 3 then
+        recs[#recs + 1] = string.format(
+            'Your debuffs were resisted %d times. Magic accuracy ' ..
+            'set / Languor / Frazzle before re-casting the same spell.',
+            f.debuff_resisted)
+    end
+    if dur >= 60 and f.dealt > 0 and f.dealt / dur < 300
+       and swings >= 20 then
+        recs[#recs + 1] = string.format(
+            'Your DPS %.0f over %ds. Check buff uptime and WS ' ..
+            'rate above before changing gear.',
+            f.dealt / dur, dur)
+    end
+    if #recs == 0 then
+        recs[#recs + 1] = 'Clean fight. No red flags in damage ' ..
+            'taken, hate, buffs, or WS timing.'
+    end
+    return recs
+end
+
+local function report_lines(f)
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local lines = {}
+    lines[#lines + 1] = string.format(
+        '=== BattleCoach report: %s, %ds ===',
+        f.target_name or 'fight', dur)
+    lines[#lines + 1] = string.format(
+        'Dealt %d (%.0f dps) | Taken %d (%.0f/sec) | Healed %d',
+        f.dealt, f.dealt / dur, f.taken, f.taken / dur, f.healed)
+    local swings = f.melee_hit + f.melee_miss
+    if swings > 0 then
+        lines[#lines + 1] = string.format(
+            'Melee %d/%d = %.0f%% acc', f.melee_hit, swings,
+            pct(f.melee_hit, swings))
+    end
+    if #f.ws > 0 then
+        local parts = {}
+        for _, w in ipairs(f.ws) do
+            parts[#parts + 1] = string.format('%s %d%s', w.name,
+                w.dmg, w.miss and ' MISS' or '')
+        end
+        lines[#lines + 1] = string.format(
+            'WS x%d (avg TP %.0f): %s', #f.ws,
+            f.ws_tp_sum / #f.ws, table.concat(parts, ', '))
+    end
+    if f.skillchains > 0 then
+        lines[#lines + 1] = string.format(
+            'Skillchains x%d for %d', f.skillchains, f.sc_damage)
+    end
+    local taken_rows = sorted_rows(f.by_taken, 5)
+    if #taken_rows > 0 then
+        lines[#lines + 1] = '-- Damage taken by source --'
+        for _, r in ipairs(taken_rows) do
+            lines[#lines + 1] = string.format(
+                '  %-24s x%-3d total %-7d max %d',
+                r.name:sub(1, 24), r.count, r.total, r.max)
+        end
+    end
+    local move_rows = sorted_rows(f.enemy_moves, 5)
+    if #move_rows > 0 then
+        lines[#lines + 1] = '-- Enemy TP moves --'
+        for _, r in ipairs(move_rows) do
+            lines[#lines + 1] = string.format(
+                '  %-24s x%-3d dmg %-7d max %d',
+                r.name:sub(1, 24), r.count, r.total, r.max)
+        end
+    end
+    local spell_rows = sorted_rows(f.enemy_spells, 5)
+    if #spell_rows > 0 then
+        lines[#lines + 1] = '-- Enemy spells --'
+        for _, r in ipairs(spell_rows) do
+            lines[#lines + 1] = string.format(
+                '  %-24s x%-3d dmg %-7d max %d',
+                r.name:sub(1, 24), r.count, r.total, r.max)
+        end
+    end
+    if f.hate_flips > 0 or f.hate_on_me_secs > 0 then
+        lines[#lines + 1] = string.format(
+            'Hate flips %d, on you %ds', f.hate_flips,
+            f.hate_on_me_secs)
+    end
+    if #f.deaths > 0 then
+        lines[#lines + 1] = '-- Deaths --'
+        for _, d in ipairs(f.deaths) do
+            lines[#lines + 1] = '  ' .. d.at .. ' ' .. d.name ..
+                ' (' .. d.cause .. ')'
+        end
+    end
+    lines[#lines + 1] = '-- Coach says --'
+    for _, r in ipairs(recommendations(f)) do
+        lines[#lines + 1] = '  * ' .. r
+    end
+    lines[#lines + 1] = 'Timeline: //coach log'
+    return lines
+end
+
+local function save_report(f)
+    local ok, files = pcall(require, 'files')
+    if not ok or not files then return end
+    local ok2, file = pcall(files.new,
+        'data/last_fight.txt', true)
+    if not ok2 or not file then return end
+    local body = table.concat(report_lines(f), '\n') ..
+        '\n\n-- Timeline --\n' .. table.concat(f.events, '\n') .. '\n'
+    pcall(function() file:write(body) end)
+end
+
+local function save_graph(f)
+    if not graph_mod then return nil end
+    local ok, files = pcall(require, 'files')
+    if not ok or not files then return nil end
+    local ok2, file = pcall(files.new, 'data/graph.html', true)
+    if not ok2 or not file then return nil end
+    local ok3 = pcall(function() file:write(graph_mod.html(f)) end)
+    if not ok3 then return nil end
+    -- fight.json for the compare-site charts page upload.
+    local ok4, jfile = pcall(files.new, 'data/fight.json', true)
+    if ok4 and jfile and graph_mod.json then
+        pcall(function() jfile:write(graph_mod.json(f)) end)
+    end
+    return (windower.addon_path or 'addons/battlecoach/') ..
+        'data/graph.html'
+end
+
+-- v1.5 auto-upload to the checklist compare charts page.
+-- Same pattern as XIchecklist autosync: Lua never touches the
+-- network (an Apps Script cold start would freeze the client);
+-- it queues fight.json in data/upload_queue/ and launches
+-- start_upload.vbs, which runs Upload-BattleCoach.ps1 hidden.
+-- The helper reads the private key from data/upload_config.json
+-- (or the XIchecklist config it points at) on this PC only and
+-- POSTs to the Apps Script receiver, which checks the key
+-- server-side. The key never leaves the PC except to Google.
+local function queue_upload(f, force)
+    if not f or not graph_mod or not graph_mod.json then
+        return false, 'no fight/graph yet'
+    end
+    local dur = math.max(0, (f.ended or os.time()) - (f.start or 0))
+    if f.session then f.category, f.important = 'Exemplar', true
+    else f.category, f.important = classify_fight(f) end
+    if not force then
+        if not settings.upload_auto then
+            return false, 'auto-upload off'
+        end
+        if not f.important then
+            return false, f.category ..
+                ' fight not auto-uploaded (//coach upload forces it)'
+        end
+        if dur < 20 then
+            return false, 'fight under 20s, not uploaded ' ..
+                '(//coach upload forces it)'
+        end
+    end
+    local base = windower.addon_path or 'addons/battlecoach/'
+    pcall(function()
+        if windower.create_dir then
+            windower.create_dir(base .. 'data')
+            windower.create_dir(base .. 'data/upload_queue')
+        end
+    end)
+    local target = (f.target_name or 'Fight'):gsub('[^%w]+', '_')
+    local name = string.format('fight_%d_%s.json',
+        f.start or os.time(), target)
+    local fh = io.open(base .. 'data/upload_queue/' .. name, 'w')
+    if not fh then return false, 'could not write upload queue' end
+    fh:write(graph_mod.json(f))
+    fh:close()
+    local launched = false
+    if windower.execute then
+        local launcher = (base:gsub('/', '\\')) .. 'start_upload.vbs'
+        launched = pcall(windower.execute, launcher)
+        if not launched then
+            launched = pcall(windower.execute, launcher, {})
+        end
+    end
+    if launched then
+        return true, 'upload queued [' .. (f.category or 'Other') .. ']: ' .. name
+    end
+    return true, 'upload queued: ' .. name ..
+        ' (helper not launched - run Upload-BattleCoach.ps1)'
+end
+
+local function upload_status()
+    local base = windower.addon_path or 'addons/battlecoach/'
+    local fh = io.open(base .. 'data/upload_status.txt', 'r')
+    if not fh then
+        return 'no upload yet (auto ' ..
+            (settings.upload_auto and 'on' or 'off') .. ', min ' ..
+            tostring(settings.upload_min_secs or 45) .. 's)'
+    end
+    local line = fh:read('*l') or ''
+    fh:close()
+    -- Receiver Drive scope not authorized yet: the raw Apps Script
+    -- exception is long and cryptic in chat; say what to do instead.
+    -- Fights stay queued and upload once Drive is allowed.
+    if line:find('DriveApp', 1, true)
+        and line:find('permission', 1, true) then
+        line = 'upload blocked: receiver Drive not authorized - ' ..
+            'in Apps Script run listFights once and allow Drive, ' ..
+            'then //coach upload (queued fights retry)'
+    end
+    return line .. ' (auto ' ..
+        (settings.upload_auto and 'on' or 'off') .. ')'
+end
+
+local function end_fight(reason)
+    if not F.active then return end
+    F.active = false
+    F.ended = os.time()
+    log_event('fight end (' .. (reason or 'done') .. ')')
+    last_fight = F
+    F.category, F.important = classify_fight(F)
+    save_report(F)
+    save_graph(F)
+    local up_ok, up_msg = queue_upload(F, false)
+    if up_ok then chat(up_msg) end
+    if settings.auto_report then
+        for _, line in ipairs(report_lines(F)) do chat(line) end
+    else
+        chat('fight logged. //coach report')
+    end
+    F = new_fight()
+end
+
+-- v1.7 Exemplar session: EP is trash chains, so aggregate the
+-- whole session (party DPS buckets, kills, EP from chat gain
+-- lines, downtime = seconds with no party damage dealt) and
+-- upload ONE Exemplar session instead of per-mob fights.
+local function ep_stats()
+    local dur = math.max(1, os.time() - EP.start)
+    local dealt, active = 0, {}
+    for _, e in pairs(EP.party) do
+        dealt = dealt + e.dealt
+        for sec in pairs(e.dealt_b) do active[sec] = true end
+    end
+    local active_secs, gap, longest = 0, 0, 0
+    for sec = 0, dur - 1 do
+        if active[sec] then
+            active_secs = active_secs + 1
+            if gap > longest then longest = gap end
+            gap = 0
+        else gap = gap + 1 end
+    end
+    if gap > longest then longest = gap end
+    local hrs = dur / 3600
+    return {duration = dur, dealt = dealt,
+        dps = dealt / dur, kills = EP.kills,
+        kills_per_hour = EP.kills / hrs, ep = EP.ep,
+        ep_per_hour = EP.ep / hrs,
+        downtime_secs = dur - active_secs,
+        downtime_pct = (dur - active_secs) * 100 / dur,
+        longest_gap_secs = longest, active_secs = active_secs}
+end
+local function ep_status_line()
+    local st = ep_stats()
+    return string.format(
+        'EP session %d:%02d | kills %d (%.0f/hr) | EP %d ' ..
+        '(%.0f/hr) | party DPS %.0f | downtime %ds (%.0f%%, ' ..
+        'longest %ds)',
+        math.floor(st.duration / 60), st.duration % 60,
+        st.kills, st.kills_per_hour, st.ep, st.ep_per_hour,
+        st.dps, st.downtime_secs, st.downtime_pct,
+        st.longest_gap_secs)
+end
+local function ep_start()
+    if EP then chat('EP session already running. ' ..
+        ep_status_line()); return end
+    local zid, zname = current_zone()
+    EP = {start = os.time(), party = {}, kills = 0, ep = 0,
+          deaths = {}, graph_events = {}, kill_names = {},
+          zone = zname, zone_id = zid}
+    chat('EP session started' ..
+        (zname and (' in ' .. zname) or '') ..
+        '. //coach ep status | //coach ep stop uploads it.')
+end
+local function ep_stop()
+    if not EP then chat('no EP session running ' ..
+        '(//coach ep start)'); return end
+    local st = ep_stats()
+    local S = new_fight(EP.start)
+    S.ended = os.time()
+    S.target_name = 'Exemplar session'
+    S.category, S.important, S.session = 'Exemplar', true, st
+    S.zone, S.zone_id = EP.zone, EP.zone_id
+    S.party, S.deaths = EP.party, EP.deaths
+    S.graph_events = EP.graph_events
+    S.sample_secs = st.duration
+    local top, topn = nil, 0
+    for n, c in pairs(EP.kill_names) do
+        if c > topn then top, topn = n, c end
+    end
+    if top then S.target_name = 'Exemplar session (' ..
+        top .. ' x' .. topn .. ')' end
+    chat(ep_status_line())
+    EP = nil
+    save_graph(S)
+    local ok, msg = queue_upload(S, true)
+    chat(msg)
+end
+
+local function res_lookup(tbl, id)
+    if not tbl or not id then return nil end
+    local e = tbl[id]
+    if e then return e end
+    if tbl.with then
+        local ok, found = pcall(function()
+            return tbl:with('id', id) end)
+        if ok then return found end
+    end
+    return nil
+end
+
+local function entry_name(e)
+    return e and (e.en or e.english) or nil
+end
+
+-- Category 7/8 (readying / cast start): act.param is a start code
+-- (e.g. 24931/28787), the real ability/spell id rides in
+-- targets[1].actions[1].param.
+local function action_id(act)
+    if act.category == 7 or act.category == 8 then
+        local t = act.targets and act.targets[1]
+        local a = t and t.actions and t.actions[1]
+        if a and a.param then return a.param end
+    end
+    return act.param
+end
+
+local function action_name(act)
+    local id = action_id(act)
+    local name
+    if act.category == 3 or act.category == 7 then
+        name = entry_name(res_lookup(res.weapon_skills, id))
+            or entry_name(res_lookup(res.monster_abilities, id))
+            or entry_name(res_lookup(res.job_abilities, id))
+        return name or ('WS ' .. tostring(id))
+    elseif act.category == 4 or act.category == 8 then
+        name = entry_name(res_lookup(res.spells, id))
+            or entry_name(res_lookup(res.job_abilities, id))
+        return name or ('spell ' .. tostring(id))
+    elseif act.category == 11 or act.category == 13 then
+        name = entry_name(res_lookup(res.monster_abilities, id))
+            or entry_name(res_lookup(res.weapon_skills, id))
+            or entry_name(res_lookup(res.job_abilities, id))
+        return name or ('TP move ' .. tostring(id))
+    elseif act.category == 6 or act.category == 14 or act.category == 15 then
+        name = entry_name(res_lookup(res.job_abilities, id))
+            or entry_name(res_lookup(res.weapon_skills, id))
+        return name or ('JA ' .. tostring(id))
+    end
+    return 'action ' .. tostring(id)
+end
+
+-- Fallback names from action_name when resources has no entry
+-- ('WS 0', 'spell 123', ...). ID 0 on a readying/cast-start packet
+-- is an interrupted or death-cancelled action, not a real move.
+local function unresolved_name(name)
+    return name and (name:match('^WS %d+$') or name:match('^spell %d+$')
+        or name:match('^TP move %d+$') or name:match('^JA %d+$')
+        or name:match('^action %d+$')) ~= nil
+end
+
+local function is_skillchain_msg(m)
+    return m and ((m >= 288 and m <= 301) or (m >= 385 and m <= 397)
+        or (m >= 767 and m <= 770))
+end
+
+windower.register_event('action', function(act)
+    if not act or not act.targets then return end
+    local me = windower.ffxi.get_player()
+    if not me then return end
+    local actor_is_me = act.actor_id == me.id
+    local actor_is_npc = is_npc(act.actor_id)
+    local ids = friendly_ids()
+    local actor_friendly = is_friendly(act.actor_id, ids)
+    local name = action_name(act)
+    local function any_target_friendly()
+        for _, t in ipairs(act.targets) do
+            if is_friendly(t.id, ids) then return true end
+        end
+        return false
+    end
+
+    if actor_is_me and act.category == 7 then
+        -- WS readying: TP not spent yet, capture pre-fire TP.
+        tp_cache = (me.vitals and me.vitals.tp) or 0
+        tp_cache_at = os.time()
+        return
+    end
+    -- Enemy starts casting: log it, coach can call silence/stun.
+    if act.category == 8 and actor_is_npc then
+        local aid = action_id(act)
+        if not aid or aid == 0 then return end -- interrupted cast
+        if not mob_involved(act.actor_id, ids)
+           and not any_target_friendly() then
+            return -- someone else's mob casting: not our fight
+        end
+        local disp_name = unresolved_name(name) and 'a spell' or name
+        touch_combat(act.actor_id)
+        log_event(mob_name(act.actor_id) .. ' starts casting ' .. disp_name)
+        if not DISPEL_WORTHY[name:lower()] then
+            live_alert('silence:' .. name, 'SILENCE? ' ..
+                mob_name(act.actor_id) .. ' casting ' .. disp_name, 12)
+        end
+        if aoe_mod then
+            local t0 = act.targets and act.targets[1]
+            aoe_mod.on_enemy_action(name, 8, act.actor_id,
+                t0 and t0.id or nil)
+        end
+        return
+    end
+    if act.category == 7 and actor_is_npc then
+        local aid = action_id(act)
+        if not aid or aid == 0 then return end -- interrupted/death-cancelled
+        if not mob_involved(act.actor_id, ids)
+           and not any_target_friendly() then
+            return -- someone else's mob readying: not our fight
+        end
+        local disp_name = unresolved_name(name) and 'a TP move' or name
+        touch_combat(act.actor_id)
+        log_event(mob_name(act.actor_id) .. ' readies ' .. disp_name)
+        live_alert('stun:' .. name, 'STUN? ' ..
+            mob_name(act.actor_id) .. ' readies ' .. disp_name, 10)
+        if aoe_mod then
+            local t0 = act.targets and act.targets[1]
+            aoe_mod.on_enemy_action(name, 7, act.actor_id,
+                t0 and t0.id or nil)
+        end
+        return
+    end
+
+    for _, t in ipairs(act.targets) do
+        local target_is_me = t.id == me.id
+        -- v1.3.6 hate fallbacks: target_index is often 0 even on
+        -- aggro'd mobs, so remember who each mob last acted on
+        -- (its victim) and who last acted on it (last attacker).
+        if actor_is_npc and is_friendly(t.id, ids)
+           and mob_involved(act.actor_id, ids) then
+            F.hate_obs[act.actor_id] = F.hate_obs[act.actor_id] or {}
+            local o = F.hate_obs[act.actor_id]
+            o.victim_id, o.victim_at = t.id, os.time()
+            F.last_enemy_id, F.last_enemy_at = act.actor_id, os.time()
+        elseif actor_friendly and is_enemy(t.id)
+               and mob_involved(t.id, ids) then
+            F.hate_obs[t.id] = F.hate_obs[t.id] or {}
+            local o = F.hate_obs[t.id]
+            o.attacker_id, o.attacker_at = act.actor_id, os.time()
+            F.last_enemy_id, F.last_enemy_at = t.id, os.time()
+        end
+        for _, a in ipairs(t.actions or {}) do
+            local dmg = a.param or 0
+            -- v1.4 graph capture (own fights only).
+            if dmg > 0 and actor_friendly and is_enemy(t.id)
+               and (mob_involved(t.id, ids) or F.active) then
+                if not F.active then touch_combat(t.id) end
+                party_add(act.actor_id, 'dealt', dmg)
+            elseif dmg > 0 and actor_is_npc
+                   and is_friendly(t.id, ids)
+                   and mob_involved(act.actor_id, ids) then
+                if not F.active then touch_combat(act.actor_id) end
+                party_add(t.id, 'taken', dmg)
+            end
+            if act.category == 3 and actor_friendly and is_enemy(t.id)
+               and F.active then
+                graph_event('ws', mob_name(act.actor_id), name, dmg)
+            end
+            if act.category == 4 and actor_friendly and F.active then
+                local ln3 = name:lower()
+                if ln3:find('dispel') or ln3:find('finale') then
+                    graph_event('dispel', mob_name(act.actor_id), name, 0)
+                elseif ln3:find('silence') then
+                    graph_event('silence', mob_name(act.actor_id), name, 0)
+                elseif ln3:find('stun') then
+                    graph_event('stun', mob_name(act.actor_id), name, 0)
+                end
+            end
+            if dmg > 0 and actor_is_npc and is_friendly(t.id, ids)
+               and F.active and dmg >= 800 then
+                graph_event('spike', mob_name(t.id),
+                    name .. ' from ' .. mob_name(act.actor_id), dmg)
+            end
+            if a.has_add_effect and is_skillchain_msg(
+                    a.add_effect_message)
+               and (a.add_effect_param or 0) > 0
+               and actor_friendly and is_enemy(t.id) and F.active then
+                party_add(act.actor_id, 'dealt', a.add_effect_param)
+            end
+
+            if actor_is_me and (act.category == 1 or act.category == 2) then
+                touch_combat(t.id)
+                local hit = a.reaction == 8 or dmg > 0 or a.has_add_effect
+                if act.category == 1 then
+                    if hit then F.melee_hit = F.melee_hit + 1
+                    else F.melee_miss = F.melee_miss + 1 end
+                else
+                    if hit then F.ranged_hit = F.ranged_hit + 1
+                    else F.ranged_miss = F.ranged_miss + 1 end
+                end
+                if dmg > 0 then
+                    F.dealt = F.dealt + dmg
+                    add_to(F.by_dealt, act.category == 1 and
+                        'Melee' or 'Ranged', dmg)
+                end
+                if a.has_add_effect and is_skillchain_msg(
+                        a.add_effect_message) and
+                        (a.add_effect_param or 0) > 0 then
+                    F.skillchains = F.skillchains + 1
+                    F.sc_damage = F.sc_damage + a.add_effect_param
+                    F.dealt = F.dealt + a.add_effect_param
+                    log_event('skillchain ' .. a.add_effect_param)
+                end
+
+            elseif actor_is_me and act.category == 3 then
+                touch_combat(t.id)
+                local miss = WS_MISS[a.message] and true or false
+                local now_tp = (me.vitals and me.vitals.tp) or 0
+                local tp = now_tp
+                if tp_cache >= 1000 and os.time() - tp_cache_at <= 5
+                   and tp_cache > tp then
+                    tp = tp_cache
+                end
+                tp_cache, tp_cache_at = 0, 0
+                F.ws[#F.ws + 1] = {name = name, dmg = dmg, miss = miss}
+                F.ws_tp_sum = F.ws_tp_sum + tp
+                if miss then F.ws_miss = F.ws_miss + 1 end
+                if dmg > 0 then
+                    F.dealt = F.dealt + dmg
+                    add_to(F.by_dealt, name, dmg)
+                end
+                log_event(string.format('WS %s %s on %s (TP %d)',
+                    name, miss and 'MISS' or tostring(dmg),
+                    mob_name(t.id), tp))
+                if a.has_add_effect and is_skillchain_msg(
+                        a.add_effect_message) and
+                        (a.add_effect_param or 0) > 0 then
+                    F.skillchains = F.skillchains + 1
+                    F.sc_damage = F.sc_damage + a.add_effect_param
+                    F.dealt = F.dealt + a.add_effect_param
+                    log_event('skillchain ' .. a.add_effect_param)
+                end
+
+            elseif actor_is_me and act.category == 4 then
+                local spell = res_lookup(res.spells, act.param)
+                local lname = name:lower()
+                if lname:find('dispel') or lname:find('finale') then
+                    F.dispels = F.dispels + 1
+                elseif lname:find('silence') then
+                    F.silences = F.silences + 1
+                elseif lname:find('stun') then
+                    F.stuns = F.stuns + 1
+                elseif lname:find('cure') or lname:find('curaga') then
+                    F.cures_cast = F.cures_cast + 1
+                end
+                if is_npc(t.id) then
+                    touch_combat(t.id)
+                    if dmg > 0 and not ENFEEBLE_LAND[a.message] then
+                        F.dealt = F.dealt + dmg
+                        add_to(F.by_dealt, name, dmg)
+                        log_event(string.format('%s %d on %s',
+                            name, dmg, mob_name(t.id)))
+                    elseif RESIST_MSG[a.message] then
+                        F.debuff_resisted = F.debuff_resisted + 1
+                        log_event(name .. ' resisted by ' ..
+                            mob_name(t.id))
+                    elseif spell and spell.status and spell.status > 0 then
+                        log_event(name .. ' lands on ' .. mob_name(t.id))
+                    end
+                end
+
+            elseif actor_is_me and (act.category == 6
+                    or act.category == 14 or act.category == 15) then
+                local lname = name:lower()
+                if lname:find('stun') or lname:find('weapon bash')
+                   or lname:find('shield bash')
+                   or lname:find('flat blade') then
+                    F.stuns = F.stuns + 1
+                end
+                if F.active then log_event('JA ' .. name) end
+
+            elseif actor_friendly and not actor_is_me
+                    and is_enemy(t.id) then
+                -- Party / trust / pet damage: our fight, their
+                -- damage is not counted as mine.
+                touch_combat(t.id)
+
+            elseif actor_is_npc and target_is_me then
+                touch_combat(act.actor_id)
+                local src
+                if act.category == 11 or act.category == 13 then
+                    src = name
+                    add_to(F.enemy_moves, name, math.max(dmg, 0))
+                    log_event(string.format('%s uses %s: %d',
+                        mob_name(act.actor_id), name, dmg))
+                elseif act.category == 4 then
+                    src = name
+                    add_to(F.enemy_spells, name, math.max(dmg, 0))
+                    log_event(string.format('%s casts %s: %d',
+                        mob_name(act.actor_id), name, dmg))
+                elseif act.category == 1 or act.category == 2 then
+                    src = mob_name(act.actor_id) .. ' melee'
+                else
+                    src = name
+                end
+                if dmg > 0 then
+                    F.taken = F.taken + dmg
+                    add_to(F.by_taken, src, dmg)
+                    if dmg > F.max_hit_taken then
+                        F.max_hit_taken = dmg
+                        F.max_hit_name = src
+                    end
+                    local max_hp = me.vitals and me.vitals.max_hp or 0
+                    if max_hp > 0 and dmg >= max_hp * 0.20 then
+                        live_alert('dt-spike', string.format(
+                            'DT! %s hit %d (%.0f%% HP) - hybrid/DT set',
+                            src, dmg, dmg * 100 / max_hp), 20)
+                    end
+                end
+
+            elseif actor_is_npc and act.category == 4
+                    and t.id == act.actor_id
+                    and mob_involved(act.actor_id, ids) then
+                -- Our enemy buffing itself.
+                touch_combat(act.actor_id)
+                if DISPEL_WORTHY[name:lower()] then
+                    F.enemy_buff_casts = F.enemy_buff_casts + 1
+                    F.enemy_buff_names[name] = true
+                    log_event(mob_name(act.actor_id) ..
+                        ' buffs itself: ' .. name)
+                    live_alert('dispel:' .. name, 'DISPEL ' ..
+                        mob_name(act.actor_id) .. ': ' .. name ..
+                        ' is up', 20)
+                end
+
+            elseif actor_is_npc and (act.category == 11
+                    or act.category == 13)
+                    and (is_friendly(t.id, ids)
+                         or mob_involved(act.actor_id, ids)) then
+                touch_combat(act.actor_id)
+                add_to(F.enemy_moves, name, 0)
+                log_event(mob_name(act.actor_id) .. ' uses ' .. name)
+
+            elseif actor_is_npc and act.category == 4
+                    and is_friendly(t.id, ids) then
+                -- Our enemy casting on party/trust (not me).
+                touch_combat(act.actor_id)
+                add_to(F.enemy_spells, name, 0)
+                log_event(mob_name(act.actor_id) .. ' casts ' ..
+                    name .. ' on ' .. mob_name(t.id))
+            end
+
+            if is_friendly(t.id, ids) and not target_is_me
+               and act.category == 4 and actor_friendly and dmg > 0
+               and F.active then
+                local ln2 = name:lower()
+                if ln2:find('cure') or ln2:find('curaga')
+                   or ln2:find('waltz') then
+                    party_add(act.actor_id, 'healed', dmg)
+                end
+            end
+            -- Healing received (any caster, message-based is messy;
+            -- cure spells targeting you with a positive param count).
+            if target_is_me and act.category == 4 and actor_friendly
+               and dmg > 0 then
+                local lname = name:lower()
+                if lname:find('cure') or lname:find('curaga')
+                   or lname:find('waltz') then
+                    if F.active then F.healed = F.healed + dmg end
+                    party_add(act.actor_id, 'healed', dmg)
+                end
+            end
+        end
+    end
+end)
+
+windower.register_event('action message',
+    function(actor_id, target_id, actor_index, target_index,
+             message_id, param_1)
+        local me = windower.ffxi.get_player()
+        if DEATH_MSG[message_id] then
+            local who = mob_name(target_id)
+            local is_me = me and target_id == me.id
+            local ids = friendly_ids()
+            local involved = is_me
+                or (F.active and F.mobs and F.mobs[target_id])
+                or is_friendly(target_id, ids)
+                or (is_friendly(actor_id, ids)
+                    and is_enemy(target_id))
+                or (F.active and is_enemy(actor_id)
+                    and F.mobs and F.mobs[actor_id])
+            if involved then
+                if is_enemy(actor_id)
+                   and (is_me or is_friendly(target_id, ids)) then
+                    touch_combat(actor_id)
+                elseif is_enemy(target_id) then
+                    touch_combat(target_id)
+                elseif F.active then
+                    F.last_combat = os.time()
+                end
+                if is_friendly(target_id, ids) then
+                    local pe = party_entry(target_id)
+                    pe.deaths = pe.deaths + 1
+                    if EP then
+                        local ee = EP.party[target_id]
+                        if ee then ee.deaths = ee.deaths + 1 end
+                        EP.deaths[#EP.deaths + 1] = {
+                            name = who, at = stamp(),
+                            cause = 'killed by ' ..
+                                mob_name(actor_id)}
+                    end
+                end
+                if EP and is_enemy(target_id) then
+                    EP.kills = EP.kills + 1
+                    EP.kill_names[who] =
+                        (EP.kill_names[who] or 0) + 1
+                    if #EP.graph_events < 800 then
+                        EP.graph_events[#EP.graph_events + 1] = {
+                            at = math.max(0,
+                                os.time() - EP.start),
+                            kind = 'kill', who = who,
+                            detail = 'killed by ' ..
+                                mob_name(actor_id), amt = 0}
+                    end
+                end
+                F.deaths[#F.deaths + 1] = {
+                    name = who, me = is_me and true or false,
+                    at = stamp(),
+                    cause = 'killed by ' .. mob_name(actor_id)}
+                log_event(who .. ' dies')
+                graph_event('death', who, 'killed by ' .. mob_name(actor_id), 0)
+                if F.target_id and target_id == F.target_id then
+                    -- Give adds a few seconds before closing.
+                    F.last_combat = os.time() - 10
+                end
+            end
+        end
+        if WEAR_MSG[message_id] and param_1 and param_1 > 0
+           and me and target_id == me.id and F.active then
+            local wname = buff_name(param_1)
+            log_event(wname .. ' wears off you')
+            if KEY_BUFF[wname:lower()] then
+                live_alert('wore:' .. wname,
+                    'BUFF WORE: ' .. wname .. ' - reapply', 30)
+            end
+        end
+    end)
+
+-- EP gain lines: "<name> gains 504 exemplar points." plus the
+-- campaign bonus line; both are real EP, so both count. Only
+-- your own gains (party members' lines name them, not you).
+windower.register_event('incoming text', function(original)
+    if not EP or not original then return end
+    local line = original:gsub('\30.', ''):gsub('\31.', '')
+    local who, amt = line:match(
+        '([%w]+) gains? ([%d,]+) exemplar points')
+    if not amt then
+        who, amt = line:match(
+            '([%w]+) gains? ([%d,]+) BONUS exemplar points')
+    end
+    if not amt then return end
+    local me = windower.ffxi.get_player()
+    if who ~= 'You' and not (me and who == me.name) then return end
+    EP.ep = EP.ep + (tonumber((amt:gsub(',', ''))) or 0)
+end)
+
+windower.register_event('gain buff', function(buff_id)
+    local name = buff_name(buff_id)
+    if F.active and BAD_STATUS[name:lower()] then
+        local e = F.debuffs_on_me[name] or {count = 0, secs = 0}
+        e.count = e.count + 1
+        F.debuffs_on_me[name] = e
+        log_event(name .. ' lands on you')
+        live_alert('erase:' .. name,
+            'ERASE/-na: ' .. name .. ' on you', 20)
+    elseif F.active then
+        log_event('buff gain: ' .. name)
+    end
+end)
+
+windower.register_event('lose buff', function(buff_id)
+    if F.active then
+        local lname = buff_name(buff_id)
+        log_event('buff lost: ' .. lname)
+        if KEY_BUFF[lname:lower()] then
+            live_alert('wore:' .. lname,
+                'BUFF WORE: ' .. lname .. ' - reapply', 30)
+        end
+    end
+end)
+
+local function sample()
+    local now = os.time()
+    if not F.active then return end
+    if now == F.last_sample then return end
+    local dt = F.last_sample > 0 and
+        math.min(now - F.last_sample, 5) or 0
+    F.last_sample = now
+    if dt <= 0 then return end
+    F.sample_secs = F.sample_secs + dt
+
+    local me = windower.ffxi.get_player()
+    if me then
+        if me.buffs then
+            local seen = {}
+            for _, bid in pairs(me.buffs) do
+                if type(bid) == 'number' and bid > 0
+                   and not seen[bid] then
+                    seen[bid] = true
+                    local name = buff_name(bid)
+                    F.buff_secs[name] =
+                        (F.buff_secs[name] or 0) + dt
+                    if BAD_STATUS[name:lower()] then
+                        local e = F.debuffs_on_me[name] or
+                            {count = 0, secs = 0}
+                        e.secs = e.secs + dt
+                        F.debuffs_on_me[name] = e
+                    end
+                end
+            end
+        end
+        local hpp = me.vitals and me.vitals.hpp
+        if hpp then
+            if hpp < F.min_hpp then F.min_hpp = hpp end
+            if hpp > 0 and hpp < 30 then
+                F.low_hp_secs = F.low_hp_secs + dt
+            end
+            if hpp > 0 and hpp < 40 then
+                live_alert('lowhp', string.format(
+                    'LOW HP %d%% - DT set / cure / Panacea', hpp), 20)
+            end
+        end
+        local tp = me.vitals and me.vitals.tp or 0
+        if tp >= 3000 then
+            F.tp_overcap_secs = F.tp_overcap_secs + dt
+            F.tp_full_secs = F.tp_full_secs + dt
+            if F.tp_full_secs >= 5 then
+                live_alert('tpcap', 'TP 3000 - WS now', 30)
+            end
+        else
+            F.tp_full_secs = 0
+        end
+    end
+
+    -- Hate: who is the current mob actually looking at?
+    -- v1.3.6: follow the CURRENT mob (engaged/target/last active),
+    -- not the first mob of a long EP chain, and fall back when
+    -- target_index is 0: last victim -> claim -> last attacker.
+    do
+        local function alive(id)
+            local m = id and get_mob(id)
+            return m and (m.hpp == nil or m.hpp > 0) and m or nil
+        end
+        local cur_id = engaged_target_id()
+        if not alive(cur_id) then
+            local ok, t = pcall(windower.ffxi.get_mob_by_target, 't')
+            if ok and t and alive(t.id) and is_enemy(t.id)
+               and mob_involved(t.id, friendly_ids()) then
+                cur_id = t.id
+            elseif F.last_enemy_id
+                   and now - F.last_enemy_at <= 15
+                   and alive(F.last_enemy_id) then
+                cur_id = F.last_enemy_id
+            elseif alive(F.target_id) then
+                cur_id = F.target_id
+            else
+                cur_id = nil
+                for id in pairs(F.mobs or {}) do
+                    if alive(id) then cur_id = id break end
+                end
+            end
+        end
+        if cur_id and cur_id ~= F.target_id then
+            F.target_id = cur_id
+            F.target_name = mob_name(cur_id)
+            F.mobs[cur_id] = true
+            if F.hate_mob_id ~= cur_id then
+                F.hate_holder, F.hate_src = nil, nil
+            end
+        end
+        local mob = cur_id and alive(cur_id)
+        if mob then
+            local holder, src = nil, nil
+            if mob.target_index and mob.target_index > 0 then
+                holder = get_mob_by_index_safe(mob.target_index)
+                if holder and holder.name then src = 'target' end
+            end
+            local obs = F.hate_obs[cur_id]
+            if not holder and obs and obs.victim_id
+               and now - (obs.victim_at or 0) <= 20 then
+                holder = get_mob(obs.victim_id)
+                if holder and holder.name then src = 'last hit' end
+            end
+            if not holder and mob.claim_id and mob.claim_id ~= 0 then
+                holder = get_mob(mob.claim_id)
+                if holder and holder.name then src = 'claim' end
+            end
+            if not holder and obs and obs.attacker_id
+               and now - (obs.attacker_at or 0) <= 20 then
+                holder = get_mob(obs.attacker_id)
+                if holder and holder.name then src = 'last atk' end
+            end
+            if holder and holder.name then
+                local reliable = (src == 'target' or src == 'last hit')
+                if F.hate_mob_id == cur_id and F.hate_holder
+                   and F.hate_holder ~= holder.name and reliable
+                   and (F.hate_src == 'target'
+                        or F.hate_src == 'last hit') then
+                    F.hate_flips = F.hate_flips + 1
+                    log_event('hate flips to ' .. holder.name)
+                end
+                F.hate_mob_id = cur_id
+                F.hate_holder = holder.name
+                F.hate_src = src
+                if reliable and me and holder.id == me.id then
+                    F.hate_on_me_secs = F.hate_on_me_secs + dt
+                    live_alert('hate', 'HATE ON YOU - DT / dump hate ' ..
+                        '(Super Jump, Decoy, Trick Attack)', 15)
+                end
+            end
+        end
+    end
+
+    -- Auto-end after 15 quiet seconds.
+    if F.last_combat > 0 and now - F.last_combat >= 15 then
+        end_fight('quiet 15s')
+    end
+end
+
+local function save_pos()
+    local x, y = box:pos()
+    if x and y then settings.pos.x, settings.pos.y = x, y end
+    settings:save()
+end
+
+-- v1.1 intuitive panel: colored sections, live top recs, footer buttons.
+local C = {
+    title='\\cs(255,210,120)', fight='\\cs(255,90,90)',
+    done='\\cs(120,255,140)', idle='\\cs(150,180,255)',
+    you='\\cs(120,255,170)', taken='\\cs(255,120,120)',
+    hate='\\cs(255,190,90)', coach='\\cs(255,230,130)',
+    dim='\\cs(170,170,170)', white='\\cs(255,255,255)',
+    btn='\\cs(140,210,255)',
+}
+local panel_lines = 0
+local function trunc(t, n)
+    t = tostring(t or '')
+    if #t > n then return t:sub(1, n - 2) .. '..' end
+    return t
+end
+local function wrap2(t, n)
+    t = tostring(t or '')
+    if #t <= n then return {t} end
+    local cut = t:sub(1, n):match('^.*() ')
+    if not cut or cut < 10 then cut = n end
+    return {t:sub(1, cut - 1), '  ' .. trunc(t:sub(cut + 1), n - 2)}
+end
+local function footer()
+    return C.btn .. '[Report] [Log] [Auto:' ..
+        (settings.auto_report and 'ON' or 'OFF') .. '] [Live:' ..
+        (settings.live and 'ON' or 'OFF') .. '] [AoE:' ..
+        (settings.aoe and 'ON' or 'OFF') .. '] [Graph] [Hide]' .. C.white
+end
+local function fight_lines(f, state, state_color)
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local swings = f.melee_hit + f.melee_miss
+    local acc = swings > 0 and string.format('%.0f%%', pct(f.melee_hit, swings)) or '--'
+    local avg_tp = #f.ws > 0 and string.format('%.0f', f.ws_tp_sum / #f.ws) or '--'
+    local lines = {}
+    lines[#lines + 1] = C.title .. '== BattleCoach ==' .. C.white ..
+        '  ' .. state_color .. '[' .. state .. ']' .. C.white ..
+        '  ' .. string.format('%d:%02d', math.floor(dur/60), dur%60)
+    lines[#lines + 1] = C.dim .. 'vs ' .. C.white ..
+        trunc(f.target_name or 'waiting...', 34)
+    if flash_text and os.clock() < flash_until then
+        local blink = math.floor(os.clock() * 2) % 2 == 0
+        lines[#lines + 1] = (blink and C.fight or C.coach) ..
+            '>> ' .. trunc(flash_text, 42) .. C.white
+    end
+    lines[#lines + 1] = C.you .. '-- YOU --' .. C.white
+    lines[#lines + 1] = string.format('DPS %.0f   dealt %d   acc %s',
+        f.dealt / dur, f.dealt, acc)
+    lines[#lines + 1] = string.format('WS x%d (miss %d)  avg TP %s  SC x%d',
+        #f.ws, f.ws_miss, avg_tp, f.skillchains)
+    lines[#lines + 1] = C.taken .. '-- TAKEN --' .. C.white
+    lines[#lines + 1] = string.format('%d total  %.0f/sec  healed %d',
+        f.taken, f.taken / dur, f.healed)
+    lines[#lines + 1] = 'max hit ' .. f.max_hit_taken ..
+        (f.max_hit_name and (' (' .. trunc(f.max_hit_name, 24) .. ')') or '')
+    lines[#lines + 1] = C.hate .. '-- HATE / HP --' .. C.white
+    lines[#lines + 1] = string.format('on: %s  flips %d  on you %ds',
+        trunc((f.hate_holder or '?') ..
+            (f.hate_src and f.hate_src ~= 'target'
+             and (' (' .. f.hate_src .. ')') or ''), 24),
+        f.hate_flips, f.hate_on_me_secs)
+    lines[#lines + 1] = string.format('min HP %d%%  low-HP %ds  deaths %d',
+        f.min_hpp, f.low_hp_secs, #f.deaths)
+    lines[#lines + 1] = C.coach .. '-- COACH (top) --' .. C.white
+    local recs = recommendations(f)
+    for i = 1, math.min(2, #recs) do
+        for _, w in ipairs(wrap2('* ' .. recs[i], 44)) do
+            lines[#lines + 1] = w
+        end
+    end
+    lines[#lines + 1] = C.dim .. '-- last events --' .. C.white
+    local from = math.max(1, #f.events - 3)
+    if #f.events == 0 then lines[#lines + 1] = '(none yet)' end
+    for i = from, #f.events do
+        lines[#lines + 1] = trunc(f.events[i], 44)
+    end
+    lines[#lines + 1] = footer()
+    lines[#lines + 1] = C.dim .. 'drag to move | //coach help' .. C.white
+    return lines
+end
+
+local function render()
+    if not settings.visible then
+        box:visible(false)
+        return
+    end
+    local lines
+    if F.active then
+        lines = fight_lines(F, 'FIGHT', C.fight)
+    elseif last_fight then
+        lines = fight_lines(last_fight, 'DONE', C.done)
+    else
+        lines = {
+            C.title .. '== BattleCoach ==' .. C.white .. '  ' ..
+                C.idle .. '[IDLE]' .. C.white,
+            'Waiting for a fight.',
+            'Logging starts on first damage.',
+            C.coach .. '-- COACH --' .. C.white,
+            'Report + strategy recs after',
+            '15 quiet seconds.',
+            footer(),
+            C.dim .. 'drag to move | //coach help' .. C.white,
+        }
+    end
+    if EP then
+        table.insert(lines, math.max(1, #lines - 1),
+            C.coach .. ep_status_line() .. C.white)
+    end
+    panel_lines = #lines
+    box.body = table.concat(lines, '\n')
+    box:visible(true)
+end
+
+-- Footer buttons: click (not drag) on the button row.
+local mouse_down = nil
+windower.register_event('mouse', function(mtype, x, y, delta, blocked)
+    if not settings.visible then return false end
+    local px, py = box:pos()
+    if not px then return false end
+    local w, h = 430, panel_lines * 17
+    if box.extents then
+        local ew, eh = box:extents()
+        if ew and ew > 0 then w = ew end
+        if eh and eh > 0 then h = eh end
+    end
+    local pad = settings.padding or 6
+    local inside = x >= px and x <= px + w + pad * 2 and
+                   y >= py and y <= py + h + pad * 2
+    if mtype == 1 then
+        mouse_down = inside and {x = x, y = y, t = os.clock()} or nil
+        return false
+    end
+    if mtype ~= 2 or not mouse_down then return false end
+    local down = mouse_down
+    mouse_down = nil
+    if math.abs(x - down.x) > 6 or math.abs(y - down.y) > 6 then
+        save_pos() -- it was a drag; persist new position
+        return false
+    end
+    if os.clock() - down.t > 0.6 or not inside then return false end
+    -- Button row is second-last line.
+    local line_h = (h + pad * 2) / math.max(1, panel_lines)
+    local row = math.floor((y - py) / line_h) + 1
+    if row ~= panel_lines - 1 then return false end
+    local frac = (x - px) / (w + pad * 2)
+    if frac < 0.19 then
+        local f = F.active and F or last_fight
+        if f then for _, l in ipairs(report_lines(f)) do chat(l) end
+        else chat('no fight logged yet') end
+    elseif frac < 0.31 then
+        local f = F.active and F or last_fight
+        if f and #f.events > 0 then
+            local from = math.max(1, #f.events - 19)
+            for i = from, #f.events do chat(f.events[i]) end
+        else chat('no timeline yet') end
+    elseif frac < 0.51 then
+        settings.auto_report = not settings.auto_report
+        chat('auto report ' .. (settings.auto_report and 'on' or 'off'))
+        save_pos()
+    elseif frac < 0.71 then
+        settings.live = not settings.live
+        chat('live alerts ' .. (settings.live and 'on' or 'off'))
+        save_pos()
+    elseif frac < 0.84 then
+        settings.aoe = not settings.aoe
+        if aoe_mod and not settings.aoe then aoe_mod.clear() end
+        chat('aoe tracker ' .. (settings.aoe and 'on' or 'off'))
+        save_pos()
+    elseif frac < 0.95 then
+        local f = F.active and F or last_fight
+        local path = f and save_graph(f)
+        chat(path and ('graph: ' .. path) or 'no fight/graph yet')
+    else
+        settings.visible = false
+        save_pos()
+    end
+    render()
+    return true
+end)
+
+local last_render = 0
+windower.register_event('prerender', function()
+    local me = windower.ffxi.get_player()
+    local tp = me and me.vitals and me.vitals.tp or 0
+    if tp >= 1000 then tp_cache, tp_cache_at = tp, os.time() end
+    sample()
+    if aoe_mod then aoe_mod.tick() end
+    local now = os.clock()
+    if now - last_render >= 0.5 then
+        last_render = now
+        render()
+    end
+end)
+
+windower.register_event('unload', save_pos)
+
+local function help()
+    chat('commands: //coach toggle on|off report log [n] ' ..
+        'start stop reset auto on|off live on|off aoe graph ' ..
+        'upload [now|auto on|off|status] category <name|auto|list> ' ..
+        'ep start|stop|status update [check|auto on|off] ' ..
+        'phase <name> help')
+    chat('Fights auto-start on damage and auto-report after ' ..
+        '15 quiet seconds. Report is also saved to ' ..
+        'addons/battlecoach/data/last_fight.txt')
+end
+
+windower.register_event('addon command', function(...)
+    local args = {...}
+    local cmd = args[1] and tostring(args[1]):lower() or ''
+    if cmd == '' or cmd == 'toggle' then
+        settings.visible = not settings.visible
+        save_pos(); render()
+    elseif cmd == 'on' or cmd == 'show' then
+        settings.visible = true; save_pos(); render()
+    elseif cmd == 'off' or cmd == 'hide' then
+        settings.visible = false; save_pos(); render()
+    elseif cmd == 'start' then
+        local t = windower.ffxi.get_mob_by_target('t')
+        start_fight(t and t.id or nil)
+        chat('fight logging started')
+        render()
+    elseif cmd == 'stop' or cmd == 'end' then
+        if F.active then end_fight('manual')
+        else chat('no fight in progress') end
+        render()
+    elseif cmd == 'reset' then
+        F = new_fight(); last_fight = nil
+        chat('cleared'); render()
+    elseif cmd == 'report' then
+        local f = F.active and F or last_fight
+        if f then
+            for _, line in ipairs(report_lines(f)) do chat(line) end
+        else
+            chat('no fight logged yet')
+        end
+    elseif cmd == 'log' then
+        local f = F.active and F or last_fight
+        if not f or #f.events == 0 then
+            chat('no timeline yet')
+        else
+            local n = tonumber(args[2]) or 20
+            local from = math.max(1, #f.events - n + 1)
+            for i = from, #f.events do chat(f.events[i]) end
+        end
+    elseif cmd == 'auto' then
+        local v = args[2] and tostring(args[2]):lower() or ''
+        if v == 'on' then settings.auto_report = true
+        elseif v == 'off' then settings.auto_report = false end
+        save_pos()
+        chat('auto report ' ..
+            (settings.auto_report and 'on' or 'off'))
+    elseif cmd == 'live' then
+        local v = args[2] and tostring(args[2]):lower() or ''
+        if v == 'on' then settings.live = true
+        elseif v == 'off' then settings.live = false
+        elseif v == 'toggle' or v == '' then
+            settings.live = not settings.live end
+        save_pos(); render()
+        chat('live alerts ' .. (settings.live and 'on' or 'off'))
+    elseif cmd == 'aoe' then
+        if aoe_mod then aoe_mod.command(args, save_pos)
+        else chat('aoe module failed to load (aoe.lua missing?)') end
+        render()
+    elseif cmd == 'phase' then
+        if not F.active then
+            chat('no fight in progress for phase marker')
+        else
+            local pname = table.concat(args, ' ', 2)
+            if pname == '' then pname = 'Phase ' .. (#F.phases + 1) end
+            F.phases[#F.phases + 1] = {
+                at = math.max(0, os.time() - F.start), name = pname}
+            graph_event('phase', '', pname, 0)
+            chat('phase marker: ' .. pname)
+        end
+    elseif cmd == 'graph' then
+        local f = F.active and F or last_fight
+        if not f then
+            chat('no fight logged yet')
+        elseif not graph_mod then
+            chat('graph module failed to load (graph.lua missing?)')
+        else
+            local path = save_graph(f)
+            if not path then
+                chat('graph export failed')
+            else
+                chat('graph exported: ' .. path .. ' + data/fight.json')
+                local sub = args[2] and
+                    tostring(args[2]):lower() or ''
+                if sub == 'open' then
+                    local url = 'file:///' ..
+                        path:gsub('\\', '/')
+                    local ok = false
+                    if windower.open_url then
+                        ok = pcall(windower.open_url, url)
+                    end
+                    if not ok then
+                        chat('open it in your browser: ' .. path)
+                    end
+                end
+            end
+        end
+    elseif cmd == 'upload' then
+        local sub = args[2] and tostring(args[2]):lower() or ''
+        if sub == 'auto' then
+            local v = args[3] and tostring(args[3]):lower() or ''
+            if v == 'on' then settings.upload_auto = true
+            elseif v == 'off' then settings.upload_auto = false
+            else settings.upload_auto = not settings.upload_auto end
+            save_pos()
+            chat('auto-upload ' ..
+                (settings.upload_auto and 'on' or 'off') ..
+                ' (important boss/arena fights only; ' ..
+                '//coach upload forces any fight)')
+        elseif sub == 'status' then
+            chat('upload: ' .. upload_status())
+        else
+            local f = F.active and F or last_fight
+            if F.active then f.ended = os.time() end
+            local ok, msg = queue_upload(f, true)
+            chat(msg)
+        end
+    elseif cmd == 'category' or cmd == 'cat' then
+        local v = table.concat(args, ' ', 2)
+        if v == '' or v:lower() == 'list' then
+            chat('categories: ' .. table.concat(CATEGORIES, ', ') ..
+                ' | current: ' ..
+                (canon_category(settings.category) or 'auto-detect'))
+        elseif v:lower() == 'auto' or v:lower() == 'off' then
+            settings.category = ''
+            save_pos()
+            chat('category: auto-detect (boss/arena fights ' ..
+                'auto-upload, EP/trash local)')
+        else
+            local cat = canon_category(v)
+            if not cat then
+                chat('unknown category. //coach category list')
+            else
+                settings.category = cat
+                save_pos()
+                if F.active then
+                    F.category, F.important = classify_fight(F)
+                end
+                chat('category tagged: ' .. cat ..
+                    ' (auto-uploads; //coach category auto to clear)')
+            end
+        end
+    elseif cmd == 'ep' or cmd == 'exemplar' then
+        local sub = args[2] and tostring(args[2]):lower() or ''
+        if sub == 'start' then ep_start()
+        elseif sub == 'stop' or sub == 'end' then ep_stop()
+        elseif EP then chat(ep_status_line())
+        else chat('no EP session running (//coach ep start)') end
+        render()
+    elseif cmd == 'update' then
+        local sub = {}
+        for i = 2, #args do sub[#sub + 1] = args[i] end
+        updater_mod.command(sub)
+    elseif cmd == 'help' then
+        help()
+    else
+        help()
+    end
+end)
+
+-- GitHub auto-update: daily check ~15s after load (see updater.lua).
+updater_mod.init{repo = 'battlecoach', version = _addon.version,
+    reload_name = 'battlecoach', prefix = 'BattleCoach'}
+
+render()

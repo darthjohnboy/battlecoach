@@ -1,0 +1,5 @@
+version 1.8.0
+battlecoach/battlecoach.lua battlecoach.lua
+battlecoach/aoe.lua aoe.lua
+battlecoach/graph.lua graph.lua
+battlecoach/updater.lua updater.lua
