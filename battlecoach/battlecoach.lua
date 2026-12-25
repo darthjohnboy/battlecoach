@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.8.4
+BattleCoach v1.9.0
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -22,12 +22,14 @@ Commands:
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
   //coach skin [xi|plain]  panel skin (bare = toggle, default xi)
+  //coach feature <name> on|off|list  feature toggles (default all on)
+  //coach font <8-20>  panel font size (saved, resizes panel)
   //coach help
 ]]
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.6'
+_addon.version = '1.9.0'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -45,10 +47,14 @@ local defaults = {
     category = '', -- manual tag; '' = auto-detect
     live = true,
     skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
+    features = {bosshp = true, mechanics = true, bestkill = true,
+                partyuptime = true, wseff = true,
+                deathrecap = true},
     aoe = true,
     aoe_cal = {fov = 95, pitch = 32, cam = 7.5, rot = 5, ver = 3},
     pos = {x = 420, y = 120},
     font_ver = 2,
+    font_size = 12, -- //coach font <8-20>, persisted
     text = {font = 'Segoe UI', size = 12, alpha = 255,
             red = 255, green = 255, blue = 255},
     bg = {alpha = 170, red = 12, green = 16, blue = 10, visible = true},
@@ -67,6 +73,49 @@ if settings.font_ver ~= 2 then
     settings:save()
 end
 
+-- v1.9 feature toggles: every analysis feature can be turned
+-- off individually; defaults all on, persisted in settings.
+local FEATURES = {
+    {key = 'bosshp', label = 'Boss HP% timeline'},
+    {key = 'mechanics', label = 'Mechanic timeline'},
+    {key = 'bestkill', label = 'Compare best kill (site)'},
+    {key = 'partyuptime', label = 'Party buff/debuff uptime'},
+    {key = 'wseff', label = 'WS efficiency'},
+    {key = 'deathrecap', label = 'Death recap'},
+}
+local FEATURE_ALIAS = {boss='bosshp', hp='bosshp', bosshp='bosshp',
+    mech='mechanics', mechanics='mechanics', mechanic='mechanics',
+    best='bestkill', bestkill='bestkill', compare='bestkill',
+    party='partyuptime', buffs='partyuptime', uptime='partyuptime',
+    partyuptime='partyuptime', ws='wseff', wseff='wseff',
+    efficiency='wseff', death='deathrecap', recap='deathrecap',
+    deathrecap='deathrecap'}
+settings.features = type(settings.features) == 'table'
+    and settings.features or {}
+for _, f in ipairs(FEATURES) do
+    if settings.features[f.key] == nil then
+        settings.features[f.key] = true
+    end
+end
+local function feature_on(key)
+    return settings.features[key] ~= false
+end
+local function feature_snapshot()
+    local out = {}
+    for _, f in ipairs(FEATURES) do out[f.key] = feature_on(f.key) end
+    return out
+end
+local function feature_list_lines()
+    local lines = {'features (//coach feature <name> on|off):'}
+    for _, f in ipairs(FEATURES) do
+        lines[#lines + 1] = string.format('  %-14s %-4s %s', f.key,
+            feature_on(f.key) and 'on' or 'off', f.label)
+    end
+    return lines
+end
+
+settings.font_size = math.max(8, math.min(20,
+    math.floor(tonumber(settings.font_size) or 12)))
 local box = texts.new('${body}', settings)
 box.body = 'BattleCoach'
 
@@ -151,6 +200,9 @@ local function new_fight(now)
         phases = {}, graph_events = {}, -- Aminon analysis
         enemies = {}, category = nil, zone = nil, zone_id = nil,
         important = false,
+        boss_hp = {}, boss_name = nil, last_boss_at = -99,
+        last_boss_hpp = nil, party_debuffs = {}, recent = {},
+        last_ws_at = nil, features = nil,
     }
 end
 F = new_fight()
@@ -481,6 +533,9 @@ local function ep_poll(force)
 end
 
 local function graph_event(kind, who, detail, amt)
+    if kind == 'mechanic' and not feature_on('mechanics') then
+        return
+    end
     if not F.active then return end
     F.graph_events[#F.graph_events + 1] = {
         at = math.max(0, os.time() - F.start), kind = kind,
@@ -488,6 +543,86 @@ local function graph_event(kind, who, detail, amt)
     if #F.graph_events > 800 then table.remove(F.graph_events, 1) end
 end
 
+
+-- v1.9 mechanic timeline: enemy ready/cast/use, self-buffs,
+-- debuffs landing, hate flips - one kind the site can filter.
+local function mechanic_event(who, detail, amt)
+    graph_event('mechanic', who, detail, amt or 0)
+end
+-- v1.9 boss HP% timeline: sample current target HP% on change
+-- (or every 5s), so the chart can overlay HP% on DPS.
+local function boss_hp_note(id)
+    if not feature_on('bosshp') or not F.active then return end
+    id = id or F.target_id
+    local mob = id and get_mob(id)
+    if not mob or mob.hpp == nil then return end
+    local at = math.max(0, os.time() - F.start)
+    if mob.name and mob.name ~= F.boss_name then
+        F.boss_name = mob.name
+        F.last_boss_hpp = nil
+    end
+    if mob.hpp ~= F.last_boss_hpp or at - F.last_boss_at >= 5 then
+        F.boss_hp[#F.boss_hp + 1] = {at = at, hpp = mob.hpp,
+            name = mob.name or F.target_name or ''}
+        if #F.boss_hp > 2000 then table.remove(F.boss_hp, 1) end
+        F.last_boss_at, F.last_boss_hpp = at, mob.hpp
+    end
+end
+-- v1.9 death recap: ring of recent damage/heals per friendly,
+-- snapshotted into the death record (last 15s, max 12 lines).
+local function recap_note(id, kind, detail, amt)
+    if not feature_on('deathrecap') or not id then return end
+    local at = F.active and math.max(0, os.time() - F.start)
+        or (EP and math.max(0, os.time() - EP.start) or 0)
+    local function push(store)
+        store[id] = store[id] or {}
+        local list = store[id]
+        list[#list + 1] = {at = at, kind = kind,
+            detail = detail or '', amt = amt or 0}
+        while #list > 30 do table.remove(list, 1) end
+    end
+    if F.active then push(F.recent) end
+    if EP then push(EP.recent) end
+end
+local function death_recap(id, store, now_at)
+    if not feature_on('deathrecap') then return nil end
+    local list = store and store[id]
+    if not list or #list == 0 then return nil end
+    local out = {}
+    for _, e in ipairs(list) do
+        if now_at - e.at <= 15 then
+            out[#out + 1] = string.format('%d:%02d %s %s%s',
+                math.floor(e.at / 60), e.at % 60, e.kind,
+                e.detail,
+                e.amt and e.amt > 0 and (' ' .. e.amt) or '')
+        end
+    end
+    while #out > 12 do table.remove(out, 1) end
+    if #out == 0 then return nil end
+    return out
+end
+-- v1.9 WS efficiency summary (your WS only; TP is only
+-- observable for yourself).
+local function ws_efficiency(f)
+    local n = #(f.ws or {})
+    if n == 0 then return nil end
+    local total, hits, held, intervals, int_n = 0, 0, 0, 0, 0
+    for _, w in ipairs(f.ws) do
+        total = total + (w.dmg or 0) + (w.sc or 0)
+        if not w.miss then hits = hits + 1 end
+        if (w.tp or 0) >= 2000 then held = held + 1 end
+        if w.interval then
+            intervals = intervals + w.interval; int_n = int_n + 1
+        end
+    end
+    return {count = n, hits = hits, misses = f.ws_miss or 0,
+        total = total, avg_dmg = total / n,
+        avg_tp = (f.ws_tp_sum or 0) / n,
+        dmg_per_1000tp = (f.ws_tp_sum or 0) > 0
+            and total / ((f.ws_tp_sum) / 1000) or 0,
+        held_2000 = held,
+        avg_interval = int_n > 0 and intervals / int_n or 0}
+end
 
 -- v1.6 categories + auto-upload filter. Auto-upload only important
 -- named bosses / arena content; EP/trash chains stay local unless
@@ -633,6 +768,7 @@ local function start_fight(target_id)
     end
     log_event('fight start' ..
         (F.target_name and (' vs ' .. F.target_name) or ''))
+    boss_hp_note(target_id)
 end
 
 -- Callers must have verified involvement (see mob_involved);
@@ -648,6 +784,7 @@ local function touch_combat(target_id)
             F.target_id = target_id
             F.target_name = mob_name(target_id)
         end
+        boss_hp_note(target_id)
     end
 end
 
@@ -844,6 +981,24 @@ local function report_lines(f)
             'WS x%d (avg TP %.0f): %s', #f.ws,
             f.ws_tp_sum / #f.ws, table.concat(parts, ', '))
     end
+    if feature_on('wseff') and #f.ws > 0 then
+        local e = ws_efficiency(f)
+        if e then
+            lines[#lines + 1] = string.format(
+                'WS efficiency: avg %d dmg, %d dmg/1000 TP, ' ..
+                'miss %.0f%%, held 2000+ TP x%d, avg interval %.1fs',
+                e.avg_dmg, e.dmg_per_1000tp,
+                pct(e.misses, e.count), e.held_2000,
+                e.avg_interval)
+        end
+    end
+    if feature_on('bosshp') and f.boss_hp and #f.boss_hp > 0 then
+        local first, last = f.boss_hp[1], f.boss_hp[#f.boss_hp]
+        lines[#lines + 1] = string.format(
+            'Boss HP%%: %s %d%% -> %d%% (%d samples)',
+            f.boss_name or f.target_name or 'target',
+            first.hpp, last.hpp, #f.boss_hp)
+    end
     if f.skillchains > 0 then
         lines[#lines + 1] = string.format(
             'Skillchains x%d for %d', f.skillchains, f.sc_damage)
@@ -885,6 +1040,12 @@ local function report_lines(f)
         for _, d in ipairs(f.deaths) do
             lines[#lines + 1] = '  ' .. d.at .. ' ' .. d.name ..
                 ' (' .. d.cause .. ')'
+            if d.recap then
+                lines[#lines + 1] = '    last 15s:'
+                for _, r in ipairs(d.recap) do
+                    lines[#lines + 1] = '      ' .. r
+                end
+            end
         end
     end
     lines[#lines + 1] = '-- Coach says --'
@@ -907,6 +1068,7 @@ local function save_report(f)
 end
 
 local function save_graph(f)
+    if f then f.features = feature_snapshot() end
     if not graph_mod then return nil end
     local ok, files = pcall(require, 'files')
     if not ok or not files then return nil end
@@ -978,6 +1140,7 @@ local function queue_upload(f, force)
     if not f or not graph_mod or not graph_mod.json then
         return false, 'no fight/graph yet'
     end
+    f.features = feature_snapshot()
     local dur = math.max(0, (f.ended or os.time()) - (f.start or 0))
     if f.session then f.category, f.important = 'Exemplar', true
     else f.category, f.important = classify_fight(f) end
@@ -1129,7 +1292,8 @@ local function ep_start()
     EP = {start = os.time(), party = {}, kills = 0, ep = 0,
           deaths = {}, graph_events = {}, kill_names = {},
           tracked = {}, recent_kills = {}, buff_secs = {},
-          party_buffs = {}, sample_secs = 0, last_sample = 0,
+          party_buffs = {}, party_debuffs = {}, recent = {},
+          sample_secs = 0, last_sample = 0,
           zone = zname, zone_id = zid}
     chat('EP session started' ..
         (zname and (' in ' .. zname) or '') ..
@@ -1146,6 +1310,7 @@ local function ep_stop()
     S.zone, S.zone_id = EP.zone, EP.zone_id
     S.party, S.deaths = EP.party, EP.deaths
     S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
+    S.party_debuffs = EP.party_debuffs
     S.graph_events = EP.graph_events
     S.sample_secs = st.duration
     local top, topn = nil, 0
@@ -1264,6 +1429,7 @@ windower.register_event('action', function(act)
         local disp_name = unresolved_name(name) and 'a spell' or name
         touch_combat(act.actor_id)
         log_event(mob_name(act.actor_id) .. ' starts casting ' .. disp_name)
+        mechanic_event(mob_name(act.actor_id), 'starts casting ' .. disp_name, 0)
         if not DISPEL_WORTHY[name:lower()] then
             live_alert('silence:' .. name, 'SILENCE? ' ..
                 mob_name(act.actor_id) .. ' casting ' .. disp_name, 12)
@@ -1285,6 +1451,7 @@ windower.register_event('action', function(act)
         local disp_name = unresolved_name(name) and 'a TP move' or name
         touch_combat(act.actor_id)
         log_event(mob_name(act.actor_id) .. ' readies ' .. disp_name)
+        mechanic_event(mob_name(act.actor_id), 'readies ' .. disp_name, 0)
         live_alert('stun:' .. name, 'STUN? ' ..
             mob_name(act.actor_id) .. ' readies ' .. disp_name, 10)
         if aoe_mod then
@@ -1327,6 +1494,8 @@ windower.register_event('action', function(act)
                 if not F.active then touch_combat(act.actor_id) end
                 ep_track(act.actor_id)
                 party_add(t.id, 'taken', dmg)
+                recap_note(t.id, 'taken', name .. ' from ' ..
+                    mob_name(act.actor_id), dmg)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
                and F.active then
@@ -1373,6 +1542,10 @@ windower.register_event('action', function(act)
                         a.add_effect_message) and
                         (a.add_effect_param or 0) > 0 then
                     F.skillchains = F.skillchains + 1
+                    if F.ws[#F.ws] then
+                        F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
+                            + a.add_effect_param
+                    end
                     F.sc_damage = F.sc_damage + a.add_effect_param
                     F.dealt = F.dealt + a.add_effect_param
                     log_event('skillchain ' .. a.add_effect_param)
@@ -1388,7 +1561,12 @@ windower.register_event('action', function(act)
                     tp = tp_cache
                 end
                 tp_cache, tp_cache_at = 0, 0
-                F.ws[#F.ws + 1] = {name = name, dmg = dmg, miss = miss}
+                local ws_at = math.max(0, os.time() - F.start)
+                F.ws[#F.ws + 1] = {name = name, dmg = dmg,
+                    miss = miss, tp = tp, at = ws_at, sc = 0,
+                    interval = F.last_ws_at
+                        and (ws_at - F.last_ws_at) or nil}
+                F.last_ws_at = ws_at
                 F.ws_tp_sum = F.ws_tp_sum + tp
                 if miss then F.ws_miss = F.ws_miss + 1 end
                 if dmg > 0 then
@@ -1402,6 +1580,10 @@ windower.register_event('action', function(act)
                         a.add_effect_message) and
                         (a.add_effect_param or 0) > 0 then
                     F.skillchains = F.skillchains + 1
+                    if F.ws[#F.ws] then
+                        F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
+                            + a.add_effect_param
+                    end
                     F.sc_damage = F.sc_damage + a.add_effect_param
                     F.dealt = F.dealt + a.add_effect_param
                     log_event('skillchain ' .. a.add_effect_param)
@@ -1459,11 +1641,15 @@ windower.register_event('action', function(act)
                     add_to(F.enemy_moves, name, math.max(dmg, 0))
                     log_event(string.format('%s uses %s: %d',
                         mob_name(act.actor_id), name, dmg))
+                    mechanic_event(mob_name(act.actor_id),
+                        'uses ' .. name, dmg)
                 elseif act.category == 4 then
                     src = name
                     add_to(F.enemy_spells, name, math.max(dmg, 0))
                     log_event(string.format('%s casts %s: %d',
                         mob_name(act.actor_id), name, dmg))
+                    mechanic_event(mob_name(act.actor_id),
+                        'casts ' .. name, dmg)
                 elseif act.category == 1 or act.category == 2 then
                     src = mob_name(act.actor_id) .. ' melee'
                 else
@@ -1494,6 +1680,8 @@ windower.register_event('action', function(act)
                     F.enemy_buff_names[name] = true
                     log_event(mob_name(act.actor_id) ..
                         ' buffs itself: ' .. name)
+                    mechanic_event(mob_name(act.actor_id),
+                        'buffs itself: ' .. name, 0)
                     live_alert('dispel:' .. name, 'DISPEL ' ..
                         mob_name(act.actor_id) .. ': ' .. name ..
                         ' is up', 20)
@@ -1506,6 +1694,8 @@ windower.register_event('action', function(act)
                 touch_combat(act.actor_id)
                 add_to(F.enemy_moves, name, 0)
                 log_event(mob_name(act.actor_id) .. ' uses ' .. name)
+                mechanic_event(mob_name(act.actor_id),
+                    'uses ' .. name, dmg)
 
             elseif actor_is_npc and act.category == 4
                     and is_friendly(t.id, ids) then
@@ -1514,6 +1704,8 @@ windower.register_event('action', function(act)
                 add_to(F.enemy_spells, name, 0)
                 log_event(mob_name(act.actor_id) .. ' casts ' ..
                     name .. ' on ' .. mob_name(t.id))
+                mechanic_event(mob_name(act.actor_id),
+                    'casts ' .. name .. ' on ' .. mob_name(t.id), dmg)
             end
 
             if is_friendly(t.id, ids) and not target_is_me
@@ -1523,6 +1715,8 @@ windower.register_event('action', function(act)
                 if ln2:find('cure') or ln2:find('curaga')
                    or ln2:find('waltz') then
                     party_add(act.actor_id, 'healed', dmg)
+                    recap_note(t.id, 'healed', name .. ' from ' ..
+                        mob_name(act.actor_id), dmg)
                 end
             end
             -- Healing received (any caster, message-based is messy;
@@ -1534,6 +1728,10 @@ windower.register_event('action', function(act)
                    or lname:find('waltz') then
                     if F.active then F.healed = F.healed + dmg end
                     party_add(act.actor_id, 'healed', dmg)
+                    recap_note(t.id, 'healed', name .. ' from ' ..
+                        mob_name(act.actor_id), dmg)
+                    recap_note(t.id, 'healed', name .. ' from ' ..
+                        mob_name(act.actor_id), dmg)
                 end
             end
         end
@@ -1574,7 +1772,10 @@ windower.register_event('action message',
                         EP.deaths[#EP.deaths + 1] = {
                             name = who, at = stamp(),
                             cause = 'killed by ' ..
-                                mob_name(actor_id)}
+                                mob_name(actor_id),
+                            recap = death_recap(target_id,
+                                EP.recent,
+                                math.max(0, os.time() - EP.start))}
                     end
                 end
                 if EP and not is_friendly(target_id, ids)
@@ -1591,7 +1792,11 @@ windower.register_event('action message',
                 F.deaths[#F.deaths + 1] = {
                     name = who, me = is_me and true or false,
                     at = stamp(),
-                    cause = 'killed by ' .. mob_name(actor_id)}
+                    cause = 'killed by ' .. mob_name(actor_id),
+                    recap = is_friendly(target_id, ids)
+                        and death_recap(target_id, F.recent,
+                            math.max(0, os.time() - F.start))
+                        or nil}
                 log_event(who .. ' dies')
                 graph_event('death', who, 'killed by ' .. mob_name(actor_id), 0)
                 if F.target_id and target_id == F.target_id then
@@ -1630,12 +1835,15 @@ windower.register_event('incoming text', function(original)
 end)
 
 windower.register_event('gain buff', function(buff_id)
+    local me = windower.ffxi.get_player()
     local name = buff_name(buff_id)
     if F.active and BAD_STATUS[name:lower()] then
         local e = F.debuffs_on_me[name] or {count = 0, secs = 0}
         e.count = e.count + 1
         F.debuffs_on_me[name] = e
         log_event(name .. ' lands on you')
+        mechanic_event(mob_name(me and me.id), name .. ' lands', 0)
+        if me then recap_note(me.id, 'debuff', name, 0) end
         live_alert('erase:' .. name,
             'ERASE/-na: ' .. name .. ' on you', 20)
     elseif F.active then
@@ -1656,7 +1864,7 @@ end)
 
 -- Buff uptime: self from get_player().buffs, party/alliance from
 -- get_party() member buffs (0x076). Trusts may not report buffs.
-local function accum_buffs(store, buffs, dt)
+local function accum_buffs(store, buffs, dt, debuff_store)
     if not buffs then return end
     local seen = {}
     for _, bid in pairs(buffs) do
@@ -1664,11 +1872,15 @@ local function accum_buffs(store, buffs, dt)
            and not seen[bid] then
             seen[bid] = true
             local name = buff_name(bid)
-            store[name] = (store[name] or 0) + dt
+            local target = (debuff_store
+                and BAD_STATUS[name:lower()]) and debuff_store
+                or store
+            target[name] = (target[name] or 0) + dt
         end
     end
 end
-local function sample_party_buffs(party_buffs, dt)
+local function sample_party_buffs(party_buffs, dt, party_debuffs)
+    if not feature_on('partyuptime') then return end
     local ok, party = pcall(windower.ffxi.get_party)
     if not ok or not party then return end
     local function scan(tbl)
@@ -1677,7 +1889,12 @@ local function sample_party_buffs(party_buffs, dt)
                 local buffs = m.buffs or (m.mob and m.mob.buffs)
                 if m.name and buffs then
                     party_buffs[m.name] = party_buffs[m.name] or {}
-                    accum_buffs(party_buffs[m.name], buffs, dt)
+                    if party_debuffs then
+                        party_debuffs[m.name] =
+                            party_debuffs[m.name] or {}
+                    end
+                    accum_buffs(party_buffs[m.name], buffs, dt,
+                        party_debuffs and party_debuffs[m.name])
                 elseif not m.mob then scan(m) end
             end
         end
@@ -1695,7 +1912,7 @@ local function sample()
             EP.sample_secs = EP.sample_secs + edt
             local me = windower.ffxi.get_player()
             if me then accum_buffs(EP.buff_secs, me.buffs, edt) end
-            sample_party_buffs(EP.party_buffs, edt)
+            sample_party_buffs(EP.party_buffs, edt, EP.party_debuffs)
         end
     end
     if not F.active then return end
@@ -1705,6 +1922,7 @@ local function sample()
     F.last_sample = now
     if dt <= 0 then return end
     F.sample_secs = F.sample_secs + dt
+    boss_hp_note(F.target_id)
 
     local me = windower.ffxi.get_player()
     if me then
@@ -1726,7 +1944,7 @@ local function sample()
                 end
             end
         end
-        sample_party_buffs(F.party_buffs, dt)
+        sample_party_buffs(F.party_buffs, dt, F.party_debuffs)
         local hpp = me.vitals and me.vitals.hpp
         if hpp then
             if hpp < F.min_hpp then F.min_hpp = hpp end
@@ -1816,6 +2034,8 @@ local function sample()
                         or F.hate_src == 'last hit') then
                     F.hate_flips = F.hate_flips + 1
                     log_event('hate flips to ' .. holder.name)
+                    mechanic_event(mob.name or 'mob',
+                        'hate flips to ' .. holder.name, 0)
                 end
                 F.hate_mob_id = cur_id
                 F.hate_holder = holder.name
@@ -1943,7 +2163,8 @@ local function skin_sync_visuals()
     local vis = settings.visible and true or false
     local px, py = box:pos()
     if not px then return end
-    local w, h = 430, math.max(1, panel_lines) * 17
+    local w, h = 430, math.max(1, panel_lines) *
+        ((settings.font_size or 12) + 5)
     if box.extents then
         local ew, eh = box:extents()
         if ew and ew > 0 then w = ew end
@@ -1985,14 +2206,15 @@ local function apply_skin(name)
     local skin = SKINS[name]
     C = skin.palette
     settings.text = settings.text or {}
-    settings.text.font, settings.text.size = skin.font, skin.size
+    settings.text.font = skin.font
+    settings.text.size = settings.font_size or skin.size
     settings.bg = settings.bg or {}
     settings.bg.alpha = skin.bg.alpha
     settings.bg.red, settings.bg.green, settings.bg.blue =
         skin.bg.red, skin.bg.green, skin.bg.blue
     settings.padding = skin.padding
     pcall(function() box:font(skin.font) end)
-    pcall(function() box:size(skin.size) end)
+    pcall(function() box:size(settings.font_size or skin.size) end)
     pcall(function() box:padding(skin.padding) end)
     pcall(function()
         box:bg_color(skin.bg.red, skin.bg.green, skin.bg.blue)
@@ -2018,7 +2240,7 @@ local function footer()
     return C.btn .. '[Report] [Log] [Auto:' ..
         (settings.auto_report and 'ON' or 'OFF') .. '] [Live:' ..
         (settings.live and 'ON' or 'OFF') .. '] [AoE:' ..
-        (settings.aoe and 'ON' or 'OFF') .. '] [Graph] [Hide]' .. C.white
+        (settings.aoe and 'ON' or 'OFF') .. '] [Graph] [Feat] [Hide]' .. C.white
 end
 local function fight_lines(f, state, state_color)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
@@ -2031,6 +2253,11 @@ local function fight_lines(f, state, state_color)
         '  ' .. string.format('%d:%02d', math.floor(dur/60), dur%60)
     lines[#lines + 1] = C.dim .. 'vs ' .. C.white ..
         trunc(f.target_name or 'waiting...', 34)
+    if feature_on('bosshp') and f.boss_hp and #f.boss_hp > 0 then
+        lines[#lines + 1] = string.format('Boss HP %d%%  (%s)',
+            f.boss_hp[#f.boss_hp].hpp,
+            trunc(f.boss_name or f.target_name or '', 26))
+    end
     if flash_text and os.clock() < flash_until then
         local blink = math.floor(os.clock() * 2) % 2 == 0
         lines[#lines + 1] = (blink and C.fight or C.coach) ..
@@ -2041,6 +2268,14 @@ local function fight_lines(f, state, state_color)
         f.dealt / dur, f.dealt, acc)
     lines[#lines + 1] = string.format('WS x%d (miss %d)  avg TP %s  SC x%d',
         #f.ws, f.ws_miss, avg_tp, f.skillchains)
+    if feature_on('wseff') and #f.ws > 0 then
+        local e = ws_efficiency(f)
+        if e then
+            lines[#lines + 1] = string.format(
+                'WS eff %d dmg/1000TP  avg %d  held2k x%d',
+                e.dmg_per_1000tp, e.avg_dmg, e.held_2000)
+        end
+    end
     lines[#lines + 1] = C.taken .. '-- TAKEN --' .. C.white
     lines[#lines + 1] = string.format('%d total  %.0f/sec  healed %d',
         f.taken, f.taken / dur, f.healed)
@@ -2112,7 +2347,7 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     if not settings.visible then return false end
     local px, py = box:pos()
     if not px then return false end
-    local w, h = 430, panel_lines * 17
+    local w, h = 430, panel_lines * ((settings.font_size or 12) + 5)
     if box.extents then
         local ew, eh = box:extents()
         if ew and ew > 0 then w = ew end
@@ -2161,10 +2396,12 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
         if aoe_mod and not settings.aoe then aoe_mod.clear() end
         chat('aoe tracker ' .. (settings.aoe and 'on' or 'off'))
         save_pos()
-    elseif frac < 0.95 then
+    elseif frac < 0.86 then
         local f = F.active and F or last_fight
         local path = f and save_graph(f)
         chat(path and ('graph: ' .. path) or 'no fight/graph yet')
+    elseif frac < 0.95 then
+        for _, l in ipairs(feature_list_lines()) do chat(l) end
     else
         settings.visible = false
         save_pos()
@@ -2200,6 +2437,7 @@ local function help()
         'start stop reset auto on|off live on|off aoe graph ' ..
         'upload [now|auto on|off|status] category <name|auto|list> ' ..
         'ep start|stop|status skin [xi|plain] ' ..
+        'feature <name> on|off|list font <8-20> ' ..
         'update [check|auto on|off] ' ..
         'phase <name> help')
     chat('Fights auto-start on damage and auto-report after ' ..
@@ -2391,6 +2629,44 @@ windower.register_event('addon command', function(...)
         else
             chat('skin: ' .. (settings.skin or 'xi') ..
                 ' - use //coach skin xi|plain')
+        end
+    elseif cmd == 'font' then
+        local n = tonumber(args[2])
+        if not n then
+            chat('panel font size ' ..
+                tostring(settings.font_size or 12) ..
+                ' - use //coach font <8-20>')
+        else
+            settings.font_size = math.max(8, math.min(20,
+                math.floor(n)))
+            settings.text = settings.text or {}
+            settings.text.size = settings.font_size
+            pcall(function() box:size(settings.font_size) end)
+            skin_visuals.last = ''
+            save_pos(); render()
+            chat('panel font size ' .. settings.font_size ..
+                ' (saved)')
+        end
+    elseif cmd == 'feature' or cmd == 'features'
+            or cmd == 'feat' then
+        local name = args[2] and tostring(args[2]):lower() or ''
+        local v = args[3] and tostring(args[3]):lower() or ''
+        local key = FEATURE_ALIAS[name:gsub('[^%a]', '')]
+        if name == '' or name == 'list' then
+            for _, l in ipairs(feature_list_lines()) do chat(l) end
+        elseif not key then
+            chat('unknown feature. //coach feature list')
+        elseif v == 'on' or v == 'off' or v == 'toggle'
+                or v == '' then
+            if v == 'on' then settings.features[key] = true
+            elseif v == 'off' then settings.features[key] = false
+            else settings.features[key] =
+                not feature_on(key) end
+            save_pos(); render()
+            chat('feature ' .. key .. ' ' ..
+                (feature_on(key) and 'on' or 'off'))
+        else
+            chat('use //coach feature ' .. key .. ' on|off')
         end
     elseif cmd == 'update' then
         local sub = {}

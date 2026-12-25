@@ -18,6 +18,11 @@ change next pull — based only on what it actually saw.
 - Debuffs that land on you, and how long they stay
 - Who the mob is looking at, and how often hate flips
 - Deaths, time spent under 30% HP, time sat at 3000 TP
+- Boss HP% timeline overlaid on the DPS graph
+- Mechanic timeline: enemy ready/cast/use, self-buffs, debuffs landing, hate flips
+- Party buff AND debuff uptime by player
+- WS efficiency: damage per 1000 TP, held-TP count, intervals
+- Death recap: last 15 seconds of damage/heals/debuffs before a death
 
 ## Live coaching
 
@@ -95,6 +100,8 @@ The full report and timeline are also saved to
 | `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
 | `//coach skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//coach skin` toggles |
+| `//coach feature <name> on` / `off` / `list` | Feature toggles (all default on, saved): `bosshp`, `mechanics`, `bestkill`, `partyuptime`, `wseff`, `deathrecap` |
+| `//coach font <8-20>` | Panel font size (saved, panel resizes; bare shows current) |
 | `//coach reset` | Clear the current fight |
 | `//coach help` | Command list |
 
@@ -103,10 +110,11 @@ The full report and timeline are also saved to
 Every fight also tracks you, party, trusts and pets per second.
 When a fight ends, `addons/battlecoach/data/graph.html` is written:
 dark report page with a DPS-over-time graph (Total + one line per
-member, click legend names to toggle), and tabs for Damage Done,
-Damage Taken, Healing, Deaths and Buffs (your buff uptime; party
-buffs are not visible to the addon). Table shows amount, %,
-active %, DPS and deaths, FFLogs-style.
+member, click legend names to toggle, boss HP% dashed overlay),
+and tabs for Damage Done, Damage Taken, Healing, Deaths (with
+last-15s recap), Buffs (party buff + debuff uptime), WS
+(efficiency) and Timeline (mechanic filter). Table shows amount,
+%, active %, DPS and deaths, FFLogs-style.
 
 `//coach graph` re-exports the current/last fight and prints the
 path; `//coach graph open` also tries to open it in your browser.
@@ -116,10 +124,13 @@ written alongside it for the compare-site charts page upload.
 Aminon / kill-speed analysis: `//coach phase <label>` drops a
 phase marker mid-fight (e.g. `//coach phase Aminon 75%`). The
 graph and site charts show phase lines + per-phase DPS, a
-Timeline tab (WS, dispels, silences, stuns, damage spikes 800+,
-deaths), idle gaps per player (5s+ dealing no damage), buff
-uptime, and a compare upload for a second fight.json with
-kill-speed and per-player DPS deltas. Open the file in any
+Timeline tab (mechanics, WS, dispels, silences, stuns, damage
+spikes 800+, deaths), idle gaps per player (5s+ dealing no
+damage), buff/debuff uptime, WS efficiency, boss HP% overlay,
+death recaps, and a compare upload for a second fight.json with
+kill-speed and per-player DPS deltas. On the charts site,
+Compare best kill (or the Best button on a fight row) overlays
+the fastest uploaded kill of the same target + category. Open the file in any
 browser - it is self-contained, no internet needed.
 
 ## The panel
@@ -127,7 +138,7 @@ browser - it is self-contained, no internet needed.
 Colored sections at a glance: fight state (IDLE / FIGHT / DONE),
 your DPS/accuracy/WS, damage taken and biggest hit, hate and HP,
 the coach's top recommendations live, and the last events.
-Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Hide] - click them.
+Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Feat] [Hide] - click them ([Feat] lists feature toggles).
 Drag the panel anywhere else to move it; position is saved.
 
 Skin: `//coach skin xi` (default) gives the panel the native FFXI
@@ -138,12 +149,28 @@ Segoe UI look. The choice is saved. If the background PNG is
 missing (auto-update only pulls Lua), the panel falls back to
 solid navy with the frame - no warnings, nothing breaks.
 
+## Feature toggles
+
+Each v1.9 analysis feature can be turned off on its own
+(all default on, choices saved):
+
+`//coach feature list`, then e.g. `//coach feature bosshp off`.
+
+- `bosshp` - boss HP% timeline (panel line + graph overlay)
+- `mechanics` - mechanic timeline events
+- `bestkill` - Compare best kill on the charts site
+- `partyuptime` - party buff/debuff uptime sampling
+- `wseff` - WS efficiency (panel/report/WS tab)
+- `deathrecap` - last-15s death recap
+
+Panel size: `//coach font 14` (8-20, saved; panel resizes).
+
 ## Install
 
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.8.4. Author: Bruno.
+Version 1.9.0. Author: Bruno.
 
 ## Auto-upload to checklist charts
 

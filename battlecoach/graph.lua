@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.7.0
+-- BattleCoach graph module v1.9.0
 -- FFLogs-style party DPS report: self-contained HTML, no CDN.
 -- Data comes from battlecoach.lua fight table (party buckets).
 
@@ -121,13 +121,22 @@ function graph.html(f)
 
     -- Deaths tab
     local dh = {'<table><thead><tr><th>Time</th><th>Name</th>' ..
-        '<th>Cause</th></tr></thead><tbody>'}
+        '<th>Cause</th><th>Death recap (last 15s)</th></tr></thead><tbody>'}
     if #f.deaths == 0 then
-        dh[#dh + 1] = '<tr><td colspan="3">No deaths. Clean.</td></tr>'
+        dh[#dh + 1] = '<tr><td colspan="4">No deaths. Clean.</td></tr>'
     end
     for _, d in ipairs(f.deaths) do
+        local recap = ''
+        if d.recap then
+            local parts = {}
+            for _, r in ipairs(d.recap) do
+                parts[#parts + 1] = esc(r)
+            end
+            recap = table.concat(parts, '<br>')
+        end
         dh[#dh + 1] = string.format('<tr><td>%s</td><td>%s</td>' ..
-            '<td>%s</td></tr>', esc(d.at), esc(d.name), esc(d.cause))
+            '<td>%s</td><td>%s</td></tr>', esc(d.at), esc(d.name),
+            esc(d.cause), recap)
     end
     dh[#dh + 1] = '</tbody></table>'
 
@@ -166,6 +175,74 @@ function graph.html(f)
             esc(b.name), p, p, b.secs)
     end
     bh[#bh + 1] = '</tbody></table>'
+    end
+    -- Debuff uptime by player (v1.9 partyuptime)
+    local dgroups = {}
+    for who, tbl in pairs(f.party_debuffs or {}) do
+        if next(tbl or {}) then
+            dgroups[#dgroups + 1] = {who = who, tbl = tbl}
+        end
+    end
+    if #dgroups > 0 then
+        bh[#bh + 1] = '<h3>Debuff uptime by player</h3>'
+        table.sort(dgroups, function(a, b) return a.who < b.who end)
+        for _, g in ipairs(dgroups) do
+            bh[#bh + 1] = '<h3>' .. esc(g.who) .. '</h3>' ..
+                '<table><thead><tr><th>Debuff</th>' ..
+                '<th class="amt">Uptime</th></tr></thead><tbody>'
+            local rows = {}
+            for name, secs in pairs(g.tbl or {}) do
+                rows[#rows + 1] = {name = name, secs = secs}
+            end
+            table.sort(rows, function(a, b) return a.secs > b.secs end)
+            for _, b in ipairs(rows) do
+                local pp = math.min(100, b.secs * 100 /
+                    math.max(1, f.sample_secs or dur))
+                bh[#bh + 1] = string.format(
+                    '<tr><td>%s</td><td class="amt">' ..
+                    '<span class="pct">%.1f%%</span>' ..
+                    '<span class="barwrap"><span class="bar" ' ..
+                    'style="width:%.1f%%;background:#e87fb1">' ..
+                    '</span></span><span class="amtv">%ds</span>' ..
+                    '</td></tr>', esc(b.name), pp, pp, b.secs)
+            end
+            bh[#bh + 1] = '</tbody></table>'
+        end
+    end
+    -- WS efficiency tab (v1.9)
+    local wh = {'<p class="note">Your weapon skills: damage per ' ..
+        '1000 TP spent is the efficiency number; held = fired ' ..
+        'at 2000+ TP.</p>'}
+    if not f.ws or #f.ws == 0 then
+        wh[#wh + 1] = '<p>No weapon skills recorded.</p>'
+    else
+        local tot, held = 0, 0
+        for _, w in ipairs(f.ws) do
+            tot = tot + (w.dmg or 0) + (w.sc or 0)
+            if (w.tp or 0) >= 2000 then held = held + 1 end
+        end
+        wh[#wh + 1] = string.format(
+            '<p>WS x%d &middot; avg %d dmg &middot; %d dmg/1000 TP' ..
+            ' &middot; avg TP %.0f &middot; held 2000+ x%d</p>',
+            #f.ws, tot / #f.ws,
+            (f.ws_tp_sum or 0) > 0
+                and tot / (f.ws_tp_sum / 1000) or 0,
+            (f.ws_tp_sum or 0) / #f.ws, held)
+        wh[#wh + 1] = '<table><thead><tr><th>At</th><th>WS</th>' ..
+            '<th>Damage</th><th>SC</th><th>TP</th>' ..
+            '<th>dmg/1000TP</th><th>Interval</th></tr></thead><tbody>'
+        for _, w in ipairs(f.ws) do
+            wh[#wh + 1] = string.format(
+                '<tr><td>%d:%02d</td><td>%s%s</td><td>%d</td>' ..
+                '<td>%d</td><td>%d</td><td>%d</td><td>%s</td></tr>',
+                math.floor((w.at or 0) / 60), (w.at or 0) % 60,
+                esc(w.name), w.miss and ' MISS' or '', w.dmg or 0,
+                w.sc or 0, w.tp or 0,
+                (w.tp or 0) > 0 and ((w.dmg or 0) + (w.sc or 0))
+                    / (w.tp / 1000) or 0,
+                w.interval and (w.interval .. 's') or '-')
+        end
+        wh[#wh + 1] = '</tbody></table>'
     end
 
     local data = string.format(
@@ -214,6 +291,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <button data-t="healed">Healing</button>
 <button data-t="deaths">Deaths</button>
 <button data-t="buffs">Buffs</button>
+<button data-t="ws">WS</button>
 <button data-t="timeline">Timeline</button>
 </nav>
 <main>
@@ -226,6 +304,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <div id="tab-healed" style="display:none">__HEALED_TABLE__</div>
 <div id="tab-deaths" style="display:none">__DEATHS_TABLE__</div>
 <div id="tab-buffs" style="display:none">__BUFFS_TABLE__</div>
+<div id="tab-ws" style="display:none">__WS_TABLE__</div>
 <div id="tab-timeline" style="display:none"></div>
 <div id="comparebox" style="margin-top:18px;border-top:1px solid #333;padding-top:12px">
 <h3>Compare another fight</h3>
@@ -267,6 +346,12 @@ function draw(){
   cd.forEach(function(v,i){var x=L+(W-L-R)*i/Math.max(1,DATA.dur-1),
    y=T+(H-T-B)*(1-v/max);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
   ctx.stroke();ctx.setLineDash([]);}
+ if(FIGHT.boss_hp&&FIGHT.boss_hp.length){ctx.strokeStyle='#ff8a8a';
+  ctx.setLineDash([3,3]);ctx.lineWidth=1.6;ctx.beginPath();
+  FIGHT.boss_hp.forEach(function(p,i){var x=L+(W-L-R)*p.at/Math.max(1,DATA.dur),
+   y=T+(H-T-B)*(1-p.hpp/100);i?ctx.lineTo(x,y):ctx.moveTo(x,y);});
+  ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#ff8a8a';
+  ctx.fillText('Boss HP%',W-R-64,T+12);ctx.fillStyle='#888';}
  lines.forEach(function(l){
   if(shown[cur+':'+l.name]===false)return;
   ctx.strokeStyle=l.color;ctx.lineWidth=l.name=='Total'?2.2:1.4;
@@ -288,10 +373,10 @@ document.getElementById('tabs').addEventListener('click',function(e){
  var btns=this.querySelectorAll('button');
  for(var i=0;i<btns.length;i++)btns[i].className=
    btns[i]==e.target?'on':'';
- ['dealt','taken','healed','deaths','buffs','timeline'].forEach(function(k){
+ ['dealt','taken','healed','deaths','buffs','ws','timeline'].forEach(function(k){
   document.getElementById('tab-'+k).style.display=k==t?'':'none';});
  document.getElementById('graphwrap').style.display=
-  (t=='deaths'||t=='buffs'||t=='timeline')?'none':'';
+  (t=='deaths'||t=='buffs'||t=='ws'||t=='timeline')?'none':'';
  if(t=='timeline')renderTimeline();
  if(DATA[t]){cur=t;draw();}
 });
@@ -314,7 +399,7 @@ function renderTimeline(){
  h+='<h3>Idle gaps per player (5s+ no damage)</h3><table><tr><th>Name</th><th>Gaps</th></tr>';
  (FIGHT.party||[]).forEach(function(p){var g=idleGaps(p);
   h+='<tr><td>'+p.name+'</td><td>'+(g.length?g.join(', '):'none')+'</td></tr>';});
- h+='</table><h3>WS / dispels / spikes / deaths</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
+ h+='</table><h3>Mechanic timeline (WS / mechanics / dispels / spikes / deaths)</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
  (FIGHT.events||[]).forEach(function(ev){
   h+='<tr><td>'+fmtT(ev.at)+'</td><td>'+ev.kind+'</td><td>'+ev.who+'</td><td>'+ev.detail+'</td><td>'+(ev.amt||'')+'</td></tr>';});
  if(!(FIGHT.events||[]).length)h+='<tr><td colspan="5">No timeline events recorded.</td></tr>';
@@ -357,6 +442,8 @@ draw();
         return table.concat(dh, '\n') end)
     tpl = tpl:gsub('__BUFFS_TABLE__', function()
         return table.concat(bh, '\n') end)
+    tpl = tpl:gsub('__WS_TABLE__', function()
+        return table.concat(wh, '\n') end)
     tpl = tpl:gsub('__DATA__', function() return data end)
     tpl = tpl:gsub('__FIGHT__', function() return fight_json end)
     return tpl
@@ -382,9 +469,14 @@ function graph.json(f)
     end
     local deaths = {}
     for _, d in ipairs(f.deaths or {}) do
+        local recap = {}
+        for _, r in ipairs(d.recap or {}) do
+            recap[#recap + 1] = jesc(r)
+        end
         deaths[#deaths + 1] = string.format(
-            '{"at":%s,"name":%s,"cause":%s}',
-            jesc(d.at), jesc(d.name), jesc(d.cause))
+            '{"at":%s,"name":%s,"cause":%s,"recap":[%s]}',
+            jesc(d.at), jesc(d.name), jesc(d.cause),
+            table.concat(recap, ','))
     end
     local buffs = {}
     for name, secs in pairs(f.buff_secs or {}) do
@@ -400,6 +492,50 @@ function graph.json(f)
             party_buffs[#party_buffs + 1] = jesc(who) ..
                 ':{' .. table.concat(inner, ',') .. '}'
         end
+    end
+    local function buff_groups(src)
+        local out = {}
+        for who, tbl in pairs(src or {}) do
+            local inner = {}
+            for name, secs in pairs(tbl or {}) do
+                inner[#inner + 1] = jesc(name) .. ':' .. num(secs)
+            end
+            if #inner > 0 then
+                out[#out + 1] = jesc(who) .. ':{' ..
+                    table.concat(inner, ',') .. '}'
+            end
+        end
+        return table.concat(out, ',')
+    end
+    local boss_hp = {}
+    for _, p in ipairs(f.boss_hp or {}) do
+        boss_hp[#boss_hp + 1] = string.format(
+            '{"at":%s,"hpp":%s,"name":%s}',
+            num(p.at), num(p.hpp), jesc(p.name or ''))
+    end
+    local ws_list, ws_tot, ws_held = {}, 0, 0
+    for _, w in ipairs(f.ws or {}) do
+        ws_tot = ws_tot + (w.dmg or 0) + (w.sc or 0)
+        if (w.tp or 0) >= 2000 then ws_held = ws_held + 1 end
+        ws_list[#ws_list + 1] = string.format(
+            '{"at":%s,"name":%s,"dmg":%s,"sc":%s,"tp":%s,' ..
+            '"miss":%s,"interval":%s}',
+            num(w.at), jesc(w.name), num(w.dmg), num(w.sc),
+            num(w.tp), w.miss and 'true' or 'false',
+            w.interval and num(w.interval) or 'null')
+    end
+    local ws_eff = string.format(
+        '{"count":%s,"misses":%s,"total":%s,"avg_dmg":%.1f,' ..
+        '"avg_tp":%.1f,"dmg_per_1000tp":%.1f,"held_2000":%s,' ..
+        '"list":[%s]}',
+        num(#(f.ws or {})), num(f.ws_miss), num(ws_tot),
+        #(f.ws or {}) > 0 and ws_tot / #f.ws or 0,
+        #(f.ws or {}) > 0 and (f.ws_tp_sum or 0) / #f.ws or 0,
+        (f.ws_tp_sum or 0) > 0 and ws_tot / (f.ws_tp_sum / 1000) or 0,
+        num(ws_held), table.concat(ws_list, ','))
+    local feat = {}
+    for k, v in pairs(f.features or {}) do
+        feat[#feat + 1] = jesc(k) .. ':' .. (v and 'true' or 'false')
     end
     local phases = {}
     for _, ph in ipairs(f.phases or {}) do
@@ -431,13 +567,18 @@ function graph.json(f)
         '{"version":1,"target":%s,"category":%s,"zone":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
-        '"party_buffs":{%s},' ..
+        '"party_buffs":{%s},"party_debuffs":{%s},' ..
+        '"boss_hp":[%s],"boss_name":%s,"ws_efficiency":%s,' ..
+        '"features":{%s},' ..
         '"phases":[%s],"events":[%s]}',
         jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
         jesc(f.zone or ''), dur, f.start or 0, session,
         num(f.sample_secs or dur), table.concat(party, ','),
         table.concat(deaths, ','), table.concat(buffs, ','),
         table.concat(party_buffs, ','),
+        buff_groups(f.party_debuffs),
+        table.concat(boss_hp, ','), jesc(f.boss_name or ''),
+        ws_eff, table.concat(feat, ','),
         table.concat(phases, ','), table.concat(events, ','))
 end
 

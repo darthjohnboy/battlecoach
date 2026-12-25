@@ -1,3 +1,7 @@
+## 1.9.0
+- Feature toggles: `//coach feature <name> on|off|list` (aliases boss/mech/best/buffs/ws/death), all default on, persisted in settings, [Feat] footer button lists them. Features: boss HP% timeline (sampled on change/5s, panel line, dashed overlay + hover on site/local graph), mechanic timeline (enemy ready/cast/use, self-buffs, debuffs landing, hate flips; site Timeline filter), compare best kill on charts site (button + per-row Best, fastest uploaded same target+category), party buff/debuff uptime (debuffs split out by player in Buffs tab), WS efficiency (dmg/1000 TP, avg dmg/TP, held 2000+ count, intervals; panel/report/WS tab), death recap (last 15s damage/heals/debuffs per death, report + Deaths tab). fight.json carries boss_hp/party_debuffs/ws_efficiency/features/death recap.
+- Panel font: `//coach font <8-20>` persisted, panel resizes (bare shows current, clamped).
+
 ## 1.8.6
 - Buffs tab fixed: EP sessions now aggregate buff uptime across the whole session (was empty - session carried no buff_secs), and party/alliance buffs are sampled from get_party() alongside your own, in fights and EP sessions. fight.json exports `party_buffs` by player; charts + local graph Buffs tab group uptime by player. Trust buffs may not be reported by the client.
 
