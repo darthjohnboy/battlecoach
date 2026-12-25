@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.9.1
+-- BattleCoach graph module v1.9.2
 -- FFLogs-style party DPS report: self-contained HTML, no CDN.
 -- Data comes from battlecoach.lua fight table (party buckets).
 
@@ -35,6 +35,8 @@ local function rows_for(f, metric, dur)
                 sub_job_level = p.sub_job_level, amount = amt,
                 active_secs = p.active_secs or 0,
                 deaths = p.deaths or 0,
+                sc_damage = p.sc_damage or 0,
+                sc_count = p.sc_count or 0,
                 buckets = p[metric .. '_b'] or {}}
             total = total + amt
         end
@@ -75,8 +77,11 @@ local function series_json(rows, dur, metric)
 end
 
 local function table_html(rows, total, dur, unit)
+    local show_sc = unit == 'DPS'
     local h = {'<table><thead><tr><th>Parse %</th><th>Name</th>' ..
-        '<th class="amt">Amount</th><th>Active</th><th>' .. unit ..
+        '<th class="amt">Amount</th>' ..
+        (show_sc and '<th>Skillchain</th>' or '') ..
+        '<th>Active</th><th>' .. unit ..
         '</th><th>Deaths</th></tr></thead><tbody>'}
     local maxamt = rows[1] and rows[1].amount or 1
     for i, r in ipairs(rows) do
@@ -89,6 +94,7 @@ local function table_html(rows, total, dur, unit)
             '<span class="barwrap"><span class="bar" ' ..
             'style="width:%.1f%%;background:%s"></span></span>' ..
             '<span class="amtv">%s</span></td>' ..
+            (show_sc and '<td>%s</td>' or '%s') ..
             '<td>%.2f%%</td><td class="dps">%s</td><td>%d</td></tr>',
             parse, r.color, esc(r.name) ..
                 ((r.job and r.job ~= '') and
@@ -100,13 +106,23 @@ local function table_html(rows, total, dur, unit)
                               and r.sub_job_level or '')) or '') ..
                      '</span>') or ''), r.pct,
             maxamt > 0 and r.amount * 100 / maxamt or 0, r.color,
-            num(r.amount), r.active, num(r.dps), r.deaths)
+            num(r.amount),
+            show_sc and (num(r.sc_damage) ..
+                ((r.sc_count or 0) > 0
+                    and ' x' .. r.sc_count or '')) or '',
+            r.active, num(r.dps), r.deaths)
+    end
+    local sc_total = 0
+    for _, r in ipairs(rows) do
+        sc_total = sc_total + (r.sc_damage or 0)
     end
     h[#h + 1] = string.format(
         '<tr class="total"><td></td><td>Total</td>' ..
         '<td class="amt"><span class="amtv">%s</span></td>' ..
+        (show_sc and '<td>%s</td>' or '%s') ..
         '<td>%ds</td><td class="dps">%s</td><td></td></tr>',
-        num(total), dur, num(total / dur))
+        num(total), show_sc and num(sc_total) or '',
+        dur, num(total / dur))
     h[#h + 1] = '</tbody></table>'
     return table.concat(h, '\n')
 end
@@ -409,7 +425,7 @@ function renderTimeline(){
  h+='<h3>Idle gaps per player (5s+ no damage)</h3><table><tr><th>Name</th><th>Gaps</th></tr>';
  (FIGHT.party||[]).forEach(function(p){var g=idleGaps(p);
   h+='<tr><td>'+p.name+'</td><td>'+(g.length?g.join(', '):'none')+'</td></tr>';});
- h+='</table><h3>Mechanic timeline (WS / mechanics / dispels / spikes / deaths)</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
+ h+='</table><h3>Mechanic timeline (WS / skillchains / mechanics / dispels / spikes / deaths)</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
  (FIGHT.events||[]).forEach(function(ev){
   h+='<tr><td>'+fmtT(ev.at)+'</td><td>'+ev.kind+'</td><td>'+ev.who+'</td><td>'+ev.detail+'</td><td>'+(ev.amt||'')+'</td></tr>';});
  if(!(FIGHT.events||[]).length)h+='<tr><td colspan="5">No timeline events recorded.</td></tr>';
@@ -472,11 +488,13 @@ function graph.json(f)
         party[#party + 1] = string.format(
             '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
             '"sub_job_level":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
+            '"sc_damage":%s,"sc_count":%s,' ..
             '"active_secs":%s,"deaths":%s,"dealt_b":%s,' ..
             '"taken_b":%s,"healed_b":%s}',
             jesc(p.name), jesc(p.job or ''), jesc(p.sub_job or ''),
             num(p.job_level), num(p.sub_job_level),
             num(p.dealt), num(p.taken), num(p.healed),
+            num(p.sc_damage), num(p.sc_count),
             num(p.active_secs), num(p.deaths), buckets(p.dealt_b),
             buckets(p.taken_b), buckets(p.healed_b))
     end

@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.9.1
+BattleCoach v1.9.2
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.9.1'
+_addon.version = '1.9.2'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -541,6 +541,7 @@ local function party_entry(id)
     if not e then
         e = {name = name, dealt = 0, taken = 0, healed = 0,
              dealt_b = {}, taken_b = {}, healed_b = {},
+             sc_damage = 0, sc_count = 0,
              active_secs = 0, active_b = {}, deaths = 0}
         F.party[id] = e
     end
@@ -558,6 +559,7 @@ local function ep_party_add(id, metric, amt)
     if not e then
         e = {name = mob_name(id), dealt = 0, taken = 0, healed = 0,
              dealt_b = {}, taken_b = {}, healed_b = {},
+             sc_damage = 0, sc_count = 0,
              active_secs = 0, active_b = {}, deaths = 0}
         EP.party[id] = e
     end
@@ -674,6 +676,29 @@ local function graph_event(kind, who, detail, amt)
     if #F.graph_events > 800 then table.remove(F.graph_events, 1) end
 end
 
+
+-- v1.9.2 skillchain damage: SC was already credited to the
+-- closer's dealt total, but never appeared as its own timeline
+-- event or per-player column. Record both (fight + EP session).
+local function note_sc(id, amt, detail)
+    if F.party[id] then
+        local e = F.party[id]
+        e.sc_damage = (e.sc_damage or 0) + amt
+        e.sc_count = (e.sc_count or 0) + 1
+    end
+    if EP and EP.party[id] then
+        local e = EP.party[id]
+        e.sc_damage = (e.sc_damage or 0) + amt
+        e.sc_count = (e.sc_count or 0) + 1
+        if #EP.graph_events < 800 then
+            EP.graph_events[#EP.graph_events + 1] = {
+                at = math.max(0, os.time() - EP.start),
+                kind = 'skillchain', who = mob_name(id),
+                detail = detail or '', amt = amt}
+        end
+    end
+    graph_event('skillchain', mob_name(id), detail or '', amt)
+end
 
 -- v1.9 mechanic timeline: enemy ready/cast/use, self-buffs,
 -- debuffs landing, hate flips - one kind the site can filter.
@@ -1658,8 +1683,24 @@ windower.register_event('action', function(act)
             if a.has_add_effect and is_skillchain_msg(
                     a.add_effect_message)
                and (a.add_effect_param or 0) > 0
-               and actor_friendly and is_enemy(t.id) and F.active then
+               and actor_friendly and is_enemy(t.id)
+               and (F.active or mob_involved(t.id, ids)) then
+                if not F.active then touch_combat(t.id) end
                 party_add(act.actor_id, 'dealt', a.add_effect_param)
+                note_sc(act.actor_id, a.add_effect_param, name)
+                if actor_is_me then
+                    F.skillchains = F.skillchains + 1
+                    F.sc_damage = F.sc_damage + a.add_effect_param
+                    F.dealt = F.dealt + a.add_effect_param
+                    -- category 3 attaches in the WS branch below,
+                    -- after the current WS row exists
+                    if (act.category == 1 or act.category == 2)
+                        and F.ws[#F.ws] then
+                        F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
+                            + a.add_effect_param
+                    end
+                    log_event('skillchain ' .. a.add_effect_param)
+                end
             end
 
             if actor_is_me and (act.category == 1 or act.category == 2) then
@@ -1676,18 +1717,6 @@ windower.register_event('action', function(act)
                     F.dealt = F.dealt + dmg
                     add_to(F.by_dealt, act.category == 1 and
                         'Melee' or 'Ranged', dmg)
-                end
-                if a.has_add_effect and is_skillchain_msg(
-                        a.add_effect_message) and
-                        (a.add_effect_param or 0) > 0 then
-                    F.skillchains = F.skillchains + 1
-                    if F.ws[#F.ws] then
-                        F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
-                            + a.add_effect_param
-                    end
-                    F.sc_damage = F.sc_damage + a.add_effect_param
-                    F.dealt = F.dealt + a.add_effect_param
-                    log_event('skillchain ' .. a.add_effect_param)
                 end
 
             elseif actor_is_me and act.category == 3 then
@@ -1716,16 +1745,10 @@ windower.register_event('action', function(act)
                     name, miss and 'MISS' or tostring(dmg),
                     mob_name(t.id), tp))
                 if a.has_add_effect and is_skillchain_msg(
-                        a.add_effect_message) and
-                        (a.add_effect_param or 0) > 0 then
-                    F.skillchains = F.skillchains + 1
-                    if F.ws[#F.ws] then
-                        F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
-                            + a.add_effect_param
-                    end
-                    F.sc_damage = F.sc_damage + a.add_effect_param
-                    F.dealt = F.dealt + a.add_effect_param
-                    log_event('skillchain ' .. a.add_effect_param)
+                        a.add_effect_message)
+                    and (a.add_effect_param or 0) > 0 then
+                    F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
+                        + a.add_effect_param
                 end
 
             elseif actor_is_me and act.category == 4 then

@@ -21,6 +21,7 @@ change next pull — based only on what it actually saw.
 - Boss HP% timeline overlaid on the DPS graph
 - Mechanic timeline: enemy ready/cast/use, self-buffs, debuffs landing, hate flips
 - Party buff AND debuff uptime by player
+- Skillchain damage per player (amount x count) + skillchain timeline events
 - WS efficiency: damage per 1000 TP, held-TP count, intervals
 - Death recap: last 15 seconds of damage/heals/debuffs before a death
 

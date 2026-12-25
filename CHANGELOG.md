@@ -1,3 +1,6 @@
+## 1.9.2
+- Skillchain damage now visible: it was already credited to the closer's damage total, but never showed as its own event or column. Addon emits `skillchain` timeline events (closer + closing WS + amount, fights and EP sessions), per-player `sc_damage`/`sc_count` in fight.json, and self skillchain totals now count spell/JA-closed chains too. Site + local graph damage tables gain a Skillchain column (amount x count, with total); charts timeline gets a skillchain filter.
+
 ## 1.9.1
 - Job capture: fight + EP session record job/subjob/level for you (get_player) and party/alliance (0x0DD/0x0DF packets, same-zone members; get_party has no jobs). fight.json carries `self_job`, `jobs` by player, per-party-member job fields; receiver meta stores uploader job/sub/levels + `party_jobs`. Charts: character rows show job, party jobs listed, job filter dropdown, sort/group by job (and player), search matches jobs, damage table + subtitle show jobs. Local graph table shows jobs too.
 
