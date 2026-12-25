@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.8.0
+BattleCoach v1.8.1
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -25,7 +25,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.0'
+_addon.version = '1.8.1'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')

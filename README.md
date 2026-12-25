@@ -1,6 +1,6 @@
 # BattleCoach
 
-Battlecoach: for all your Mrsnafu needs
+because right now, Mr might be better than you
 
 Your fight, logged. Your mistakes, itemized.
 

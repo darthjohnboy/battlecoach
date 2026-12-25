@@ -222,7 +222,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <input type="file" id="cmpfile" accept=".json,application/json">
 <div id="cmpout"></div></div>
 </main>
-<footer>Battlecoach: for all your Mrsnafu needs &middot;
+<footer>because right now, Mr might be better than you &middot;
 Graph = 10s rolling DPS per second bucket. Click legend names to
 toggle lines. Active = seconds dealing/healing damage.</footer>
 <script>

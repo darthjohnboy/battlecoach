@@ -1,3 +1,6 @@
+## 1.8.1
+- Tagline changed to: because right now, Mr might be better than you
+
 ## 1.8.0
 - GitHub auto-update like melodiel/stats: shared `updater.lua`, daily check ~15s after load (multibox lock, one client claims the day), `//coach update [check|auto on|off]`. Manifest `update.txt` at repo root lists the Lua files only (battlecoach/aoe/graph/updater) - config, keys, data and the upload helper are never auto-updated, and the updater refuses non-Lua manifest entries. Downloads stage to .upd-tmp, syntax-check, keep .bak, then reload. State-file parser fixed vs the shared copy (`%w+` never matched `last_check`, so the daily stamp never loaded). Needs the public `darthjohnboy/battlecoach` repo; until it exists the daily check stays silent and manual check reports the failure.
 
