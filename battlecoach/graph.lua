@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.9.2
+-- BattleCoach graph module v1.10.0
 -- FFLogs-style party DPS report: self-contained HTML, no CDN.
 -- Data comes from battlecoach.lua fight table (party buckets).
 
@@ -23,6 +23,27 @@ local function jesc(s)
     end) .. '"'
 end
 local function num(n) return string.format('%.0f', n or 0) end
+-- Generic JSON for the v1.10 parse block (nested counters).
+local function jval(v)
+    local tv = type(v)
+    if tv == 'number' then return num(v) end
+    if tv == 'boolean' then return v and 'true' or 'false' end
+    if tv == 'table' then
+        local parts = {}
+        for k, val in pairs(v) do
+            parts[#parts + 1] = jesc(k) .. ':' .. jval(val)
+        end
+        return '{' .. table.concat(parts, ',') .. '}'
+    end
+    return jesc(v)
+end
+local function pct1(n, d)
+    return d and d > 0 and string.format('%.1f%%', n * 100 / d)
+        or '-'
+end
+local function avg1(total, n)
+    return n and n > 0 and num(total / n) or '-'
+end
 
 -- rows: sorted party entries for a metric
 local function rows_for(f, metric, dur)
@@ -271,6 +292,129 @@ function graph.html(f)
         wh[#wh + 1] = '</tbody></table>'
     end
 
+    -- Parse tab (v1.10): per-player Parse-style breakdown.
+    local ph = {'<p class="note">Per-player parse stats. ' ..
+        'Classification adapted from Parse v1.64 by Flippant ' ..
+        '(BSD 3-Clause). Ability tally is per target hit. ' ..
+        'Multi = swings per round by hand.</p>'}
+    local prows = {}
+    for _, p in pairs(f.party or {}) do
+        if p.parse then prows[#prows + 1] = p end
+    end
+    table.sort(prows, function(a, b)
+        return (a.dealt or 0) > (b.dealt or 0) end)
+    if #prows == 0 then
+        ph[#ph + 1] = '<p>No parse data (older fight, or ' ..
+            '//coach feature parse off).</p>'
+    end
+    for _, p in ipairs(prows) do
+        local pr = p.parse
+        ph[#ph + 1] = '<h3>' .. esc(p.name) .. '</h3>'
+        local m, r, d = pr.melee, pr.ranged, pr.defense
+        ph[#ph + 1] = '<table><thead><tr><th>Stat</th>' ..
+            '<th>Melee</th><th>Ranged</th></tr></thead><tbody>' ..
+            string.format(
+            '<tr><td>Accuracy</td><td>%s (%d/%d)</td>' ..
+            '<td>%s (%d/%d)</td></tr>' ..
+            '<tr><td>Crit rate</td><td>%s (%d)</td>' ..
+            '<td>%s (%d)</td></tr>' ..
+            '<tr><td>Avg hit / crit</td><td>%s / %s</td>' ..
+            '<td>%s / %s</td></tr>' ..
+            '<tr><td>Damage</td><td>%s</td><td>%s</td></tr>',
+            pct1(m.hit, m.hit + m.miss), m.hit, m.hit + m.miss,
+            pct1(r.hit, r.hit + r.miss), r.hit, r.hit + r.miss,
+            pct1(m.crit, m.hit), m.crit,
+            pct1(r.crit, r.hit), r.crit,
+            avg1(m.damage, m.hit),
+            avg1(m.crit_damage, m.crit),
+            avg1(r.damage, r.hit),
+            avg1(r.crit_damage, r.crit),
+            num(m.damage), num(r.damage)) ..
+            '</tbody></table>'
+        local function multi_line(label, mm)
+            local counts = {}
+            for n = 1, 8 do
+                local c = mm.counts[tostring(n)] or 0
+                if c > 0 then
+                    counts[#counts + 1] = n .. 'x:' .. c
+                end
+            end
+            return string.format(
+                '%s %.2f/round (%d rounds, %d swings) %s',
+                label,
+                mm.rounds > 0 and mm.swings / mm.rounds or 0,
+                mm.rounds, mm.swings,
+                table.concat(counts, ' '))
+        end
+        ph[#ph + 1] = '<p>' ..
+            multi_line('Multi main', pr.multi_main) .. '<br>' ..
+            multi_line('Multi off', pr.multi_off) .. '</p>'
+        ph[#ph + 1] = string.format(
+            '<p>Add. effect %s x%d &middot; Spike/counter %s ' ..
+            'x%d &middot; Skillchain %s x%d</p>',
+            num(pr.add_effect.damage), pr.add_effect.tally,
+            num(pr.spike.damage), pr.spike.tally,
+            num(pr.skillchain.damage), pr.skillchain.tally)
+        if d.incoming > 0 then
+            ph[#ph + 1] = string.format(
+                '<p>Defense: incoming %d &middot; evade %s ' ..
+                '(%d) &middot; parry %s (%d) &middot; block ' ..
+                '%s (%d) &middot; intimidate %d &middot; ' ..
+                'absorb %d &middot; retaliation %d/%d (%s ' ..
+                'dmg)</p>',
+                d.incoming, pct1(d.evade, d.incoming), d.evade,
+                pct1(d.parry, d.incoming - d.evade), d.parry,
+                pct1(d.block,
+                    d.incoming - d.evade - d.parry), d.block,
+                d.intimidate, d.absorb, d.retaliation,
+                d.retaliation_denom,
+                num(d.retaliation_damage))
+        end
+        for _, cat in ipairs({
+                {'Weapon Skills', pr.ws},
+                {'Job Abilities', pr.ja},
+                {'Spells', pr.spell},
+                {'Magic Bursts', pr.mb}}) do
+            local label, bucket = cat[1], cat[2]
+            if bucket.tally > 0 then
+                ph[#ph + 1] = '<h4>' .. label .. '</h4>' ..
+                    '<table><thead><tr><th>Ability</th>' ..
+                    '<th>Uses</th><th>Damage</th><th>Avg</th>' ..
+                    '<th>Max</th><th>Miss</th></tr></thead>' ..
+                    '<tbody>'
+                local arows = {}
+                for name, a in pairs(bucket.abilities) do
+                    arows[#arows + 1] = {name = name, a = a}
+                end
+                table.sort(arows, function(x, y)
+                    return x.a.damage > y.a.damage end)
+                for _, row in ipairs(arows) do
+                    local a = row.a
+                    ph[#ph + 1] = string.format(
+                        '<tr><td>%s</td><td>%d</td><td>%s</td>' ..
+                        '<td>%s</td><td>%s</td><td>%d</td></tr>',
+                        esc(row.name), a.tally, num(a.damage),
+                        avg1(a.damage, a.tally - a.miss),
+                        num(a.max), a.miss)
+                end
+                ph[#ph + 1] = '</tbody></table>'
+            end
+        end
+        if pr.enfeeble.land + pr.enfeeble.resist > 0 then
+            ph[#ph + 1] = '<h4>Enfeebles</h4><table><thead>' ..
+                '<tr><th>Spell</th><th>Landed</th>' ..
+                '<th>Resisted</th><th>Land %</th></tr>' ..
+                '</thead><tbody>'
+            for name, e in pairs(pr.enfeeble.abilities) do
+                ph[#ph + 1] = string.format(
+                    '<tr><td>%s</td><td>%d</td><td>%d</td>' ..
+                    '<td>%s</td></tr>', esc(name), e.land,
+                    e.resist, pct1(e.land, e.land + e.resist))
+            end
+            ph[#ph + 1] = '</tbody></table>'
+        end
+    end
+
     local data = string.format(
         '{"dur":%d,"dealt":%s,"taken":%s,"healed":%s}',
         dur, series_json(dealt, dur), series_json(taken, dur),
@@ -318,6 +462,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <button data-t="deaths">Deaths</button>
 <button data-t="buffs">Buffs</button>
 <button data-t="ws">WS</button>
+<button data-t="parse">Parse</button>
 <button data-t="timeline">Timeline</button>
 </nav>
 <main>
@@ -331,6 +476,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <div id="tab-deaths" style="display:none">__DEATHS_TABLE__</div>
 <div id="tab-buffs" style="display:none">__BUFFS_TABLE__</div>
 <div id="tab-ws" style="display:none">__WS_TABLE__</div>
+<div id="tab-parse" style="display:none">__PARSE_TABLE__</div>
 <div id="tab-timeline" style="display:none"></div>
 <div id="comparebox" style="margin-top:18px;border-top:1px solid #333;padding-top:12px">
 <h3>Compare another fight</h3>
@@ -399,10 +545,10 @@ document.getElementById('tabs').addEventListener('click',function(e){
  var btns=this.querySelectorAll('button');
  for(var i=0;i<btns.length;i++)btns[i].className=
    btns[i]==e.target?'on':'';
- ['dealt','taken','healed','deaths','buffs','ws','timeline'].forEach(function(k){
+ ['dealt','taken','healed','deaths','buffs','ws','parse','timeline'].forEach(function(k){
   document.getElementById('tab-'+k).style.display=k==t?'':'none';});
  document.getElementById('graphwrap').style.display=
-  (t=='deaths'||t=='buffs'||t=='ws'||t=='timeline')?'none':'';
+  (t=='deaths'||t=='buffs'||t=='ws'||t=='parse'||t=='timeline')?'none':'';
  if(t=='timeline')renderTimeline();
  if(DATA[t]){cur=t;draw();}
 });
@@ -470,6 +616,8 @@ draw();
         return table.concat(bh, '\n') end)
     tpl = tpl:gsub('__WS_TABLE__', function()
         return table.concat(wh, '\n') end)
+    tpl = tpl:gsub('__PARSE_TABLE__', function()
+        return table.concat(ph, '\n') end)
     tpl = tpl:gsub('__DATA__', function() return data end)
     tpl = tpl:gsub('__FIGHT__', function() return fight_json end)
     return tpl
@@ -489,13 +637,15 @@ function graph.json(f)
             '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
             '"sub_job_level":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
             '"sc_damage":%s,"sc_count":%s,' ..
-            '"active_secs":%s,"deaths":%s,"dealt_b":%s,' ..
-            '"taken_b":%s,"healed_b":%s}',
+            '"active_secs":%s,"deaths":%s,"parse":%s,' ..
+            '"dealt_b":%s,"taken_b":%s,"healed_b":%s}',
             jesc(p.name), jesc(p.job or ''), jesc(p.sub_job or ''),
             num(p.job_level), num(p.sub_job_level),
             num(p.dealt), num(p.taken), num(p.healed),
             num(p.sc_damage), num(p.sc_count),
-            num(p.active_secs), num(p.deaths), buckets(p.dealt_b),
+            num(p.active_secs), num(p.deaths),
+            p.parse and jval(p.parse) or 'null',
+            buckets(p.dealt_b),
             buckets(p.taken_b), buckets(p.healed_b))
     end
     local deaths = {}

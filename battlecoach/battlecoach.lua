@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.9.2
+BattleCoach v1.10.0
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.9.2'
+_addon.version = '1.10.0'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -51,7 +51,7 @@ local defaults = {
     skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
     features = {bosshp = true, mechanics = true, bestkill = true,
                 partyuptime = true, wseff = true,
-                deathrecap = true},
+                deathrecap = true, parse = true},
     aoe = true,
     aoe_cal = {fov = 95, pitch = 32, cam = 7.5, rot = 5, ver = 3},
     pos = {x = 420, y = 120},
@@ -84,6 +84,7 @@ local FEATURES = {
     {key = 'partyuptime', label = 'Party buff/debuff uptime'},
     {key = 'wseff', label = 'WS efficiency'},
     {key = 'deathrecap', label = 'Death recap'},
+    {key = 'parse', label = 'Parse stats (per-player acc/crit/multi/defense)'},
 }
 local FEATURE_ALIAS = {boss='bosshp', hp='bosshp', bosshp='bosshp',
     mech='mechanics', mechanics='mechanics', mechanic='mechanics',
@@ -91,7 +92,8 @@ local FEATURE_ALIAS = {boss='bosshp', hp='bosshp', bosshp='bosshp',
     party='partyuptime', buffs='partyuptime', uptime='partyuptime',
     partyuptime='partyuptime', ws='wseff', wseff='wseff',
     efficiency='wseff', death='deathrecap', recap='deathrecap',
-    deathrecap='deathrecap'}
+    deathrecap='deathrecap',
+    parse='parse', parser='parse'}
 settings.features = type(settings.features) == 'table'
     and settings.features or {}
 for _, f in ipairs(FEATURES) do
@@ -591,6 +593,293 @@ local function party_add(id, metric, amt)
     if metric ~= 'taken' and not e.active_b[sec] then
         e.active_b[sec] = true
         e.active_secs = e.active_secs + 1
+    end
+end
+
+-- v1.10 Parse stats: per-player offensive/defensive breakdown.
+-- Message/reaction/add-effect classification tables adapted from
+-- Parse v1.64 by Flippant (F.R), BSD 3-Clause (Copyright
+-- 2013-2016, F.R): redistribution with attribution, no
+-- endorsement implied. Aggregates only, keyed by player id
+-- (Parse truncated names to 10 chars and used a pseudo-player
+-- for skillchains; Coach keeps full names and credits the
+-- closer). Toggle: //coach feature parse on|off.
+local is_skillchain_msg -- forward (defined with action handler)
+local PARSE_MSG = {
+    melee_hit = {[1]=true}, melee_crit = {[67]=true},
+    melee_miss = {[15]=true, [63]=true},
+    ranged_hit = {[352]=true, [576]=true, [577]=true},
+    ranged_crit = {[353]=true}, ranged_miss = {[354]=true},
+    ws_hit = {[185]=true, [197]=true, [187]=true},
+    ja_hit = {[110]=true, [317]=true, [522]=true, [802]=true,
+              [157]=true, [77]=true},
+    ja_miss = {[158]=true, [324]=true},
+    spell = {[2]=true, [227]=true},
+    mb = {[252]=true, [265]=true, [274]=true, [379]=true,
+          [747]=true, [748]=true},
+    enf_land = {[82]=true, [236]=true, [754]=true, [755]=true},
+    enf_resist = {[85]=true, [284]=true, [653]=true, [654]=true,
+                  [655]=true, [656]=true},
+    add_effect = {[161]=true, [163]=true, [229]=true},
+    evade = {[15]=true, [282]=true},
+    intimidate = {[106]=true}, absorb = {[373]=true},
+    retaliation = {[535]=true, [536]=true},
+}
+local function new_parse()
+    local function swing() return {hit=0, miss=0, crit=0,
+        damage=0, crit_damage=0, max=0} end
+    local function abil() return {tally=0, damage=0, miss=0,
+        max=0, abilities={}} end
+    local function multi() return {rounds=0, swings=0,
+        counts={}} end
+    return {
+        melee = swing(), melee_main = swing(),
+        melee_off = swing(), ranged = swing(),
+        multi_main = multi(), multi_off = multi(),
+        ws = abil(), ja = abil(), spell = abil(), mb = abil(),
+        enfeeble = {land=0, resist=0, abilities={}},
+        add_effect = {tally=0, damage=0, max=0},
+        spike = {tally=0, damage=0, max=0},
+        skillchain = {tally=0, damage=0, max=0},
+        defense = {incoming=0, hit=0, evade=0, block=0,
+            parry=0, intimidate=0, absorb=0, damage=0,
+            retaliation=0, retaliation_damage=0,
+            retaliation_denom=0},
+    }
+end
+-- Entries to update: fight party + EP party (both when EP runs
+-- inside a fight chain). Creates entries even for miss-only or
+-- defense-only players (party_add returns early on amt<=0).
+local function parse_entries(id)
+    if not feature_on('parse') or not id then return nil end
+    local out = {}
+    if F.active then
+        local e = party_entry(id)
+        e.parse = e.parse or new_parse()
+        out[#out + 1] = e.parse
+    end
+    if EP then
+        local e = EP.party[id]
+        if not e then
+            e = {name = mob_name(id), dealt = 0, taken = 0,
+                 healed = 0, dealt_b = {}, taken_b = {},
+                 healed_b = {}, sc_damage = 0, sc_count = 0,
+                 active_secs = 0, active_b = {}, deaths = 0}
+            EP.party[id] = e
+        end
+        e.parse = e.parse or new_parse()
+        out[#out + 1] = e.parse
+    end
+    if #out == 0 then return nil end
+    return out
+end
+local function parse_ability(bucket, name, dmg, miss)
+    bucket.tally = bucket.tally + 1
+    if miss then bucket.miss = bucket.miss + 1
+    else
+        bucket.damage = bucket.damage + dmg
+        if dmg > bucket.max then bucket.max = dmg end
+    end
+    local a = bucket.abilities[name]
+    if not a then
+        a = {tally=0, damage=0, miss=0, max=0}
+        bucket.abilities[name] = a
+    end
+    a.tally = a.tally + 1
+    if miss then a.miss = a.miss + 1
+    else
+        a.damage = a.damage + dmg
+        if dmg > a.max then a.max = dmg end
+    end
+end
+-- Current buff names per player, refreshed by the 1s sampler;
+-- drives the Retaliation denominator (incoming while buff up).
+local current_buffs = {}
+local function buff_up(id, name)
+    local me = windower.ffxi.get_player()
+    if me and id == me.id and me.buffs then
+        for _, bid in pairs(me.buffs) do
+            if buff_name(bid) == name then return true end
+        end
+        return false
+    end
+    local set = current_buffs[mob_name(id)]
+    return set and set[name] and true or false
+end
+-- One action packet target group: multi-attack rounds per hand
+-- (animation 0=main, 1=off). Caveats inherited from Parse:
+-- blinked/parried strikes and kicks are not counted, and a
+-- killing blow truncates the round.
+local function parse_multi(actor_id, actions)
+    local entries = parse_entries(actor_id)
+    if not entries then return end
+    local main, off = 0, 0
+    for _, a in ipairs(actions or {}) do
+        if PARSE_MSG.melee_hit[a.message]
+           or PARSE_MSG.melee_crit[a.message]
+           or PARSE_MSG.melee_miss[a.message] then
+            if a.animation == 1 then off = off + 1
+            else main = main + 1 end
+        end
+    end
+    for _, pr in ipairs(entries) do
+        local function note(m, n)
+            if n <= 0 then return end
+            m.rounds = m.rounds + 1
+            m.swings = m.swings + n
+            local k = tostring(math.min(n, 8))
+            m.counts[k] = (m.counts[k] or 0) + 1
+        end
+        note(pr.multi_main, main)
+        note(pr.multi_off, off)
+    end
+end
+-- Classify one action (actor friendly -> enemy, or enemy ->
+-- friendly for defense/spike). name = resolved action name.
+local function parse_action(act, t, a, name, actor_friendly,
+                            actor_npc, ids)
+    if not feature_on('parse') then return end
+    local dmg = a.param or 0
+    local msg = a.message
+    if actor_friendly and is_enemy(t.id) then
+        local entries = parse_entries(act.actor_id)
+        if not entries then return end
+        for _, pr in ipairs(entries) do
+            if act.category == 1 then
+                local hand = a.animation == 1
+                    and pr.melee_off or pr.melee_main
+                for _, sw in ipairs({pr.melee, hand}) do
+                    if PARSE_MSG.melee_crit[msg] then
+                        sw.crit = sw.crit + 1
+                        sw.hit = sw.hit + 1
+                        sw.damage = sw.damage + dmg
+                        sw.crit_damage = sw.crit_damage + dmg
+                        if dmg > sw.max then sw.max = dmg end
+                    elseif PARSE_MSG.melee_hit[msg] then
+                        sw.hit = sw.hit + 1
+                        sw.damage = sw.damage + dmg
+                        if dmg > sw.max then sw.max = dmg end
+                    elseif PARSE_MSG.melee_miss[msg] then
+                        sw.miss = sw.miss + 1
+                    end
+                end
+            elseif act.category == 2 then
+                local sw = pr.ranged
+                if PARSE_MSG.ranged_crit[msg] then
+                    sw.crit = sw.crit + 1; sw.hit = sw.hit + 1
+                    sw.damage = sw.damage + dmg
+                    sw.crit_damage = sw.crit_damage + dmg
+                    if dmg > sw.max then sw.max = dmg end
+                elseif PARSE_MSG.ranged_hit[msg] then
+                    sw.hit = sw.hit + 1
+                    sw.damage = sw.damage + dmg
+                    if dmg > sw.max then sw.max = dmg end
+                elseif PARSE_MSG.ranged_miss[msg] then
+                    sw.miss = sw.miss + 1
+                end
+            elseif act.category == 3 then
+                if PARSE_MSG.ws_hit[msg] then
+                    parse_ability(pr.ws, name, dmg, false)
+                elseif WS_MISS[msg] then
+                    parse_ability(pr.ws, name, 0, true)
+                end
+            elseif act.category == 6 or act.category == 14
+                   or act.category == 15 then
+                if PARSE_MSG.ja_hit[msg] then
+                    parse_ability(pr.ja, name, dmg, false)
+                elseif PARSE_MSG.ja_miss[msg] then
+                    parse_ability(pr.ja, name, 0, true)
+                end
+            elseif act.category == 4 then
+                if PARSE_MSG.mb[msg] then
+                    parse_ability(pr.mb, name, dmg, false)
+                elseif PARSE_MSG.spell[msg] then
+                    parse_ability(pr.spell, name, dmg, false)
+                elseif PARSE_MSG.enf_land[msg]
+                       or PARSE_MSG.enf_resist[msg] then
+                    local land = PARSE_MSG.enf_land[msg]
+                    if land then pr.enfeeble.land =
+                        pr.enfeeble.land + 1
+                    else pr.enfeeble.resist =
+                        pr.enfeeble.resist + 1 end
+                    local e = pr.enfeeble.abilities[name]
+                    if not e then
+                        e = {land=0, resist=0}
+                        pr.enfeeble.abilities[name] = e
+                    end
+                    if land then e.land = e.land + 1
+                    else e.resist = e.resist + 1 end
+                end
+            end
+            if a.has_add_effect
+               and (a.add_effect_param or 0) > 0 then
+                if is_skillchain_msg(a.add_effect_message) then
+                    pr.skillchain.tally =
+                        pr.skillchain.tally + 1
+                    pr.skillchain.damage =
+                        pr.skillchain.damage + a.add_effect_param
+                    if a.add_effect_param > pr.skillchain.max then
+                        pr.skillchain.max = a.add_effect_param
+                    end
+                elseif PARSE_MSG.add_effect[
+                        a.add_effect_message] then
+                    pr.add_effect.tally =
+                        pr.add_effect.tally + 1
+                    pr.add_effect.damage =
+                        pr.add_effect.damage + a.add_effect_param
+                    if a.add_effect_param > pr.add_effect.max then
+                        pr.add_effect.max = a.add_effect_param
+                    end
+                end
+            end
+        end
+    elseif actor_npc and is_friendly(t.id, ids) then
+        local entries = parse_entries(t.id)
+        if not entries then return end
+        for _, pr in ipairs(entries) do
+            if act.category == 1 then
+                local d = pr.defense
+                d.incoming = d.incoming + 1
+                if PARSE_MSG.evade[msg] then
+                    d.evade = d.evade + 1
+                elseif PARSE_MSG.intimidate[msg] then
+                    d.intimidate = d.intimidate + 1
+                elseif a.reaction == 11 then
+                    d.parry = d.parry + 1
+                elseif a.reaction == 12 then
+                    d.block = d.block + 1
+                    d.hit = d.hit + 1
+                    d.damage = d.damage + dmg
+                else
+                    d.hit = d.hit + 1
+                    d.damage = d.damage + dmg
+                end
+                if PARSE_MSG.absorb[msg] then
+                    d.absorb = d.absorb + 1
+                end
+                if buff_up(t.id, 'Retaliation') then
+                    d.retaliation_denom =
+                        d.retaliation_denom + 1
+                end
+            end
+            if a.has_spike_effect
+               and (a.spike_effect_param or 0) > 0 then
+                pr.spike.tally = pr.spike.tally + 1
+                pr.spike.damage = pr.spike.damage
+                    + a.spike_effect_param
+                if a.spike_effect_param > pr.spike.max then
+                    pr.spike.max = a.spike_effect_param
+                end
+                if PARSE_MSG.retaliation[
+                        a.spike_effect_message] then
+                    pr.defense.retaliation =
+                        pr.defense.retaliation + 1
+                    pr.defense.retaliation_damage =
+                        pr.defense.retaliation_damage
+                        + a.spike_effect_param
+                end
+            end
+        end
     end
 end
 
@@ -1160,6 +1449,43 @@ local function report_lines(f)
         lines[#lines + 1] = string.format(
             'Skillchains x%d for %d', f.skillchains, f.sc_damage)
     end
+    if feature_on('parse') then
+        local me = windower.ffxi.get_player()
+        local mine = me and f.party[me.id]
+            and f.party[me.id].parse
+        if mine then
+            local m = mine.melee
+            local swings = m.hit + m.miss
+            if swings > 0 then
+                lines[#lines + 1] = string.format(
+                    'Parse melee: acc %.1f%% crit %.1f%% ' ..
+                    'avg %d (crit avg %d) multi %.2f/round ' ..
+                    'main, %.2f off',
+                    pct(m.hit, swings), pct(m.crit, m.hit),
+                    m.hit > 0 and m.damage / m.hit or 0,
+                    m.crit > 0 and m.crit_damage / m.crit or 0,
+                    mine.multi_main.rounds > 0 and
+                        mine.multi_main.swings
+                        / mine.multi_main.rounds or 0,
+                    mine.multi_off.rounds > 0 and
+                        mine.multi_off.swings
+                        / mine.multi_off.rounds or 0)
+            end
+            local d = mine.defense
+            if d.incoming > 0 then
+                lines[#lines + 1] = string.format(
+                    'Parse defense: incoming %d evade %.1f%% ' ..
+                    'parry %.1f%% block %.1f%% intimidate %d ' ..
+                    'absorb %d retaliation %d/%d',
+                    d.incoming, pct(d.evade, d.incoming),
+                    pct(d.parry, d.incoming - d.evade),
+                    pct(d.block,
+                        d.incoming - d.evade - d.parry),
+                    d.intimidate, d.absorb, d.retaliation,
+                    d.retaliation_denom)
+            end
+        end
+    end
     local taken_rows = sorted_rows(f.by_taken, 5)
     if #taken_rows > 0 then
         lines[#lines + 1] = '-- Damage taken by source --'
@@ -1555,9 +1881,11 @@ local function unresolved_name(name)
         or name:match('^action %d+$')) ~= nil
 end
 
-local function is_skillchain_msg(m)
-    return m and ((m >= 288 and m <= 301) or (m >= 385 and m <= 397)
-        or (m >= 767 and m <= 770))
+is_skillchain_msg = function(m)
+    -- 302 Cosmic Elucidation, 398, 732 Universal Enlightenment
+    -- were missing before v1.10 (Parse table check).
+    return m and ((m >= 288 and m <= 302) or (m >= 385 and m <= 398)
+        or m == 732 or (m >= 767 and m <= 770))
 end
 
 windower.register_event('action', function(act)
@@ -1644,8 +1972,47 @@ windower.register_event('action', function(act)
             o.attacker_id, o.attacker_at = act.actor_id, os.time()
             F.last_enemy_id, F.last_enemy_at = t.id, os.time()
         end
+        if act.category == 1 and actor_friendly
+           and is_enemy(t.id) then
+            if not F.active then touch_combat(t.id) end
+            parse_multi(act.actor_id, t.actions)
+        end
         for _, a in ipairs(t.actions or {}) do
             local dmg = a.param or 0
+            if (actor_friendly and is_enemy(t.id))
+               or (actor_is_npc and is_friendly(t.id, ids)) then
+                if not F.active then
+                    touch_combat(actor_friendly and t.id
+                        or act.actor_id)
+                end
+                parse_action(act, t, a, name, actor_friendly,
+                    actor_is_npc, ids)
+                -- Additional-effect and spike (counter/Reprisal/
+                -- Retaliation) damage is the friendly's damage:
+                -- credit dealt like skillchains already are.
+                if actor_friendly and a.has_add_effect
+                   and PARSE_MSG.add_effect[a.add_effect_message]
+                   and (a.add_effect_param or 0) > 0 then
+                    party_add(act.actor_id, 'dealt',
+                        a.add_effect_param)
+                    if actor_is_me then
+                        F.dealt = F.dealt + a.add_effect_param
+                        add_to(F.by_dealt, 'Add. effect',
+                            a.add_effect_param)
+                    end
+                end
+                if actor_is_npc and is_friendly(t.id, ids)
+                   and a.has_spike_effect
+                   and (a.spike_effect_param or 0) > 0 then
+                    party_add(t.id, 'dealt',
+                        a.spike_effect_param)
+                    if target_is_me then
+                        F.dealt = F.dealt + a.spike_effect_param
+                        add_to(F.by_dealt, 'Spike/counter',
+                            a.spike_effect_param)
+                    end
+                end
+            end
             -- v1.4 graph capture (own fights only).
             if dmg > 0 and actor_friendly and is_enemy(t.id)
                and (mob_involved(t.id, ids) or F.active) then
@@ -2050,6 +2417,13 @@ local function sample_party_buffs(party_buffs, dt, party_debuffs)
             if type(m) == 'table' then
                 local buffs = m.buffs or (m.mob and m.mob.buffs)
                 if m.name and buffs then
+                    local set = {}
+                    for _, bid in pairs(buffs) do
+                        if type(bid) == 'number' and bid > 0 then
+                            set[buff_name(bid)] = true
+                        end
+                    end
+                    current_buffs[m.name] = set
                     party_buffs[m.name] = party_buffs[m.name] or {}
                     if party_debuffs then
                         party_debuffs[m.name] =

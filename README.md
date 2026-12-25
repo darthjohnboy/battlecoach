@@ -24,6 +24,7 @@ change next pull — based only on what it actually saw.
 - Skillchain damage per player (amount x count) + skillchain timeline events
 - WS efficiency: damage per 1000 TP, held-TP count, intervals
 - Death recap: last 15 seconds of damage/heals/debuffs before a death
+- Parse stats per player: melee/ranged accuracy + crit, multi-attack rounds by hand, WS/JA/spell/magic-burst per ability (uses, avg, max, misses), enfeeble land/resist, additional-effect + spike/counter damage, and defense (evade/parry/block/intimidate/absorb/Retaliation) - Parse tab on the site + local graph, toggle with `//coach feature parse on|off`
 
 ## Live coaching
 
@@ -216,3 +217,7 @@ after load, and `//coach update` checks right away
 files update - your settings, upload config/key, fight data and
 the upload helper are never touched. When a newer version lands,
 the addon reloads itself.
+
+## Credits
+
+Parse-stat classification tables adapted from Parse v1.64 by Flippant (F.R), BSD 3-Clause (Copyright 2013-2016, F.R). No endorsement implied.
