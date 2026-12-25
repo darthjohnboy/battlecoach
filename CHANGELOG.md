@@ -1,3 +1,6 @@
+## 1.8.4
+- XI skin: panel now defaults to the native FFXI window look matching the melodiel/stats ffxi skin - dark navy panel, pale blue-white 2px frame, Times New Roman, navy gradient background picture (`skins/backgrounds/ffxi.png`), XI palette. `//coach skin xi|plain` switches (bare toggles), saved in settings. Missing background PNG or images library falls back silently to solid navy + frame (auto-update pulls Lua only, so the PNG ships in the zip / manual upload). Frame + picture stay glued to the panel while dragging and hide with it.
+
 ## 1.8.3
 - Local prune: uploaded fights in `data/upload_queue/_sent/` auto-delete after 5 days (on load + on each upload queue; age from the fight-start epoch in the filename). Queued/pending fights are never pruned. `//coach upload prune [days|off]` configures it (default 5, off = keep), `//coach upload status` shows prune state + last removed count.
 

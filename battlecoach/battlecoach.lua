@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.8.3
+BattleCoach v1.8.4
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -21,17 +21,20 @@ Commands:
   //coach category <name|auto|list>  tag category (auto = detect)
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
+  //coach skin [xi|plain]  panel skin (bare = toggle, default xi)
   //coach help
 ]]
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.8.3'
+_addon.version = '1.8.4'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
 local texts = require('texts')
 local config = require('config')
+local _has_images, images = pcall(require, 'images')
+if not _has_images then images = nil end
 
 local defaults = {
     visible = true,
@@ -41,6 +44,7 @@ local defaults = {
     prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
     live = true,
+    skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
     aoe = true,
     aoe_cal = {fov = 95, pitch = 32, cam = 7.5, rot = 5, ver = 3},
     pos = {x = 420, y = 120},
@@ -1790,15 +1794,166 @@ local function save_pos()
 end
 
 -- v1.1 intuitive panel: colored sections, live top recs, footer buttons.
-local C = {
-    title='\\cs(255,210,120)', fight='\\cs(255,90,90)',
-    done='\\cs(120,255,140)', idle='\\cs(150,180,255)',
-    you='\\cs(120,255,170)', taken='\\cs(255,120,120)',
-    hate='\\cs(255,190,90)', coach='\\cs(255,230,130)',
-    dim='\\cs(170,170,170)', white='\\cs(255,255,255)',
-    btn='\\cs(140,210,255)',
+-- v1.8.4 skins. 'xi' matches the melodiel/stats ffxi skin: dark navy
+-- panel (FFXI windows are navy, not black), pale blue-white 2px frame,
+-- serif font, navy gradient background picture. 'plain' is the
+-- original Segoe UI / dark-green look. //coach skin xi|plain, saved.
+local SKINS = {
+    plain = {
+        font = 'Segoe UI', size = 12, padding = 8,
+        bg = {alpha = 170, red = 12, green = 16, blue = 10},
+        border = nil, bg_image = nil,
+        palette = {
+            title='\\cs(255,210,120)', fight='\\cs(255,90,90)',
+            done='\\cs(120,255,140)', idle='\\cs(150,180,255)',
+            you='\\cs(120,255,170)', taken='\\cs(255,120,120)',
+            hate='\\cs(255,190,90)', coach='\\cs(255,230,130)',
+            dim='\\cs(170,170,170)', white='\\cs(255,255,255)',
+            btn='\\cs(140,210,255)',
+        },
+    },
+    xi = {
+        font = 'Times New Roman', size = 12, padding = 8,
+        bg = {alpha = 200, red = 22, green = 32, blue = 58},
+        border = {200, 215, 235}, border_size = 2,
+        bg_image = 'skins/backgrounds/ffxi.png',
+        palette = {
+            title='\\cs(255,255,255)', fight='\\cs(255,140,140)',
+            done='\\cs(160,220,160)', idle='\\cs(170,200,240)',
+            you='\\cs(160,220,160)', taken='\\cs(255,140,140)',
+            hate='\\cs(230,200,130)', coach='\\cs(230,200,130)',
+            dim='\\cs(150,160,180)', white='\\cs(255,255,255)',
+            btn='\\cs(170,220,235)',
+        },
+    },
 }
+local C = SKINS.plain.palette
+local skin_visuals = {bg_image = nil, edges = nil, last = ''}
+local function skin_file_exists(path)
+    local ok, f = pcall(io.open, path, 'rb')
+    if ok and f then f:close() return true end
+    return false
+end
+local function skin_make_image(abs_path, color, alpha)
+    if not images then return nil end
+    local ok, img = pcall(images.new, {
+        pos = {x = 0, y = 0}, size = {width = 1, height = 1},
+        color = {alpha = alpha or 255,
+                 red = color and color[1] or 255,
+                 green = color and color[2] or 255,
+                 blue = color and color[3] or 255},
+        texture = {path = abs_path, fit = false},
+        draggable = false, visible = false,
+    })
+    if not ok or not img then return nil end
+    return img
+end
+local function skin_destroy_visuals()
+    if skin_visuals.bg_image and images then
+        pcall(images.destroy, skin_visuals.bg_image)
+    end
+    skin_visuals.bg_image = nil
+    if skin_visuals.edges and images then
+        for _, e in pairs(skin_visuals.edges) do
+            pcall(images.destroy, e)
+        end
+    end
+    skin_visuals.edges = nil
+    skin_visuals.last = ''
+end
+-- (Re)build picture + frame for the active skin. Missing PNG / no
+-- images lib = silent solid-navy fallback (same as melodiel v1.8.5);
+-- the frame uses the shipped white1x1.png tinted pale blue-white.
+local function skin_build_visuals(skin)
+    skin_destroy_visuals()
+    if not images then return end
+    local base = windower.addon_path or ''
+    if skin.bg_image and skin_file_exists(base .. skin.bg_image) then
+        skin_visuals.bg_image = skin_make_image(
+            base .. skin.bg_image, {255, 255, 255}, skin.bg.alpha)
+    end
+    if skin.border and skin_file_exists(base .. 'white1x1.png') then
+        local edges, ok_all = {}, true
+        for _, side in ipairs({'top', 'bottom', 'left', 'right'}) do
+            local e = skin_make_image(base .. 'white1x1.png',
+                                      skin.border, 255)
+            if e then edges[side] = e else ok_all = false end
+        end
+        if ok_all then
+            skin_visuals.edges = edges
+        else
+            for _, e in pairs(edges) do pcall(images.destroy, e) end
+        end
+    end
+end
+-- Glue picture + frame to the panel. All images render below all
+-- text in Windower, so with a picture the texts bg goes transparent
+-- (it stays as drag handle); without one the solid bg IS the panel.
 local panel_lines = 0
+local function skin_sync_visuals()
+    local skin = SKINS[settings.skin] or SKINS.xi
+    local vis = settings.visible and true or false
+    local px, py = box:pos()
+    if not px then return end
+    local w, h = 430, math.max(1, panel_lines) * 17
+    if box.extents then
+        local ew, eh = box:extents()
+        if ew and ew > 0 then w = ew end
+        if eh and eh > 0 then h = eh end
+    end
+    local pad = settings.padding or 8
+    w, h = w + pad * 2, h + pad * 2
+    local key = table.concat({px, py, w, h, tostring(vis),
+                              settings.skin or ''}, ':')
+    if key == skin_visuals.last then return end
+    skin_visuals.last = key
+    pcall(function()
+        box:bg_alpha(skin_visuals.bg_image and 0 or skin.bg.alpha)
+    end)
+    if skin_visuals.bg_image then
+        pcall(function() skin_visuals.bg_image:pos(px, py) end)
+        pcall(function() skin_visuals.bg_image:size(w, h) end)
+        pcall(function() skin_visuals.bg_image:visible(vis) end)
+    end
+    if skin_visuals.edges then
+        local bs = skin.border_size or 2
+        local e = skin_visuals.edges
+        pcall(function() e.top:pos(px - bs, py - bs) end)
+        pcall(function() e.top:size(w + 2 * bs, bs) end)
+        pcall(function() e.bottom:pos(px - bs, py + h) end)
+        pcall(function() e.bottom:size(w + 2 * bs, bs) end)
+        pcall(function() e.left:pos(px - bs, py) end)
+        pcall(function() e.left:size(bs, h) end)
+        pcall(function() e.right:pos(px + w, py) end)
+        pcall(function() e.right:size(bs, h) end)
+        for _, img in pairs(e) do
+            pcall(function() img:visible(vis) end)
+        end
+    end
+end
+local function apply_skin(name)
+    if not SKINS[name] then name = 'xi' end
+    settings.skin = name
+    local skin = SKINS[name]
+    C = skin.palette
+    settings.text = settings.text or {}
+    settings.text.font, settings.text.size = skin.font, skin.size
+    settings.bg = settings.bg or {}
+    settings.bg.alpha = skin.bg.alpha
+    settings.bg.red, settings.bg.green, settings.bg.blue =
+        skin.bg.red, skin.bg.green, skin.bg.blue
+    settings.padding = skin.padding
+    pcall(function() box:font(skin.font) end)
+    pcall(function() box:size(skin.size) end)
+    pcall(function() box:padding(skin.padding) end)
+    pcall(function()
+        box:bg_color(skin.bg.red, skin.bg.green, skin.bg.blue)
+    end)
+    pcall(function() box:bg_alpha(skin.bg.alpha) end)
+    skin_build_visuals(skin)
+    skin_visuals.last = ''
+end
+apply_skin(settings.skin)
 local function trunc(t, n)
     t = tostring(t or '')
     if #t > n then return t:sub(1, n - 2) .. '..' end
@@ -1872,6 +2027,7 @@ end
 local function render()
     if not settings.visible then
         box:visible(false)
+        skin_sync_visuals()
         return
     end
     local lines
@@ -1899,6 +2055,7 @@ local function render()
     panel_lines = #lines
     box.body = table.concat(lines, '\n')
     box:visible(true)
+    skin_sync_visuals()
 end
 
 -- Footer buttons: click (not drag) on the button row.
@@ -1980,16 +2137,22 @@ windower.register_event('prerender', function()
     if now - last_render >= 0.5 then
         last_render = now
         render()
+    else
+        skin_sync_visuals() -- keep frame glued while dragging
     end
 end)
 
-windower.register_event('unload', save_pos)
+windower.register_event('unload', function()
+    save_pos()
+    skin_destroy_visuals()
+end)
 
 local function help()
     chat('commands: //coach toggle on|off report log [n] ' ..
         'start stop reset auto on|off live on|off aoe graph ' ..
         'upload [now|auto on|off|status] category <name|auto|list> ' ..
-        'ep start|stop|status update [check|auto on|off] ' ..
+        'ep start|stop|status skin [xi|plain] ' ..
+        'update [check|auto on|off] ' ..
         'phase <name> help')
     chat('Fights auto-start on damage and auto-report after ' ..
         '15 quiet seconds. Report is also saved to ' ..
@@ -2165,6 +2328,22 @@ windower.register_event('addon command', function(...)
         elseif EP then chat(ep_status_line())
         else chat('no EP session running (//coach ep start)') end
         render()
+    elseif cmd == 'skin' then
+        local v = args[2] and tostring(args[2]):lower() or ''
+        if v == 'ffxi' then v = 'xi' end
+        if v == '' or v == 'toggle' then
+            v = settings.skin == 'xi' and 'plain' or 'xi'
+        end
+        if SKINS[v] then
+            apply_skin(v)
+            save_pos(); render()
+            chat('skin: ' .. v ..
+                (v == 'xi' and ' (FFXI window look)' or
+                 ' (original look)'))
+        else
+            chat('skin: ' .. (settings.skin or 'xi') ..
+                ' - use //coach skin xi|plain')
+        end
     elseif cmd == 'update' then
         local sub = {}
         for i = 2, #args do sub[#sub + 1] = args[i] end

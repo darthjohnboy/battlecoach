@@ -94,6 +94,7 @@ The full report and timeline are also saved to
 | `//coach upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
 | `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
+| `//coach skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//coach skin` toggles |
 | `//coach reset` | Clear the current fight |
 | `//coach help` | Command list |
 
@@ -129,12 +130,20 @@ the coach's top recommendations live, and the last events.
 Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Hide] - click them.
 Drag the panel anywhere else to move it; position is saved.
 
+Skin: `//coach skin xi` (default) gives the panel the native FFXI
+window look - dark navy, pale blue-white frame, serif font, navy
+gradient background (`skins/backgrounds/ffxi.png`, same as the
+melodiel/stats ffxi skin). `//coach skin plain` is the original
+Segoe UI look. The choice is saved. If the background PNG is
+missing (auto-update only pulls Lua), the panel falls back to
+solid navy with the frame - no warnings, nothing breaks.
+
 ## Install
 
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.8.0. Author: Bruno.
+Version 1.8.4. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
