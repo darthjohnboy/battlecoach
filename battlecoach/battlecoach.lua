@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.3
+BattleCoach v1.10.4
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.3'
+_addon.version = '1.10.4'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -1097,44 +1097,68 @@ local function canon_category(name)
     end
     return nil
 end
--- Named bosses by category (lowercase). Arena categories
--- (Omen/HTMB/Ambuscade) auto-upload on zone alone; the rest need
--- a named boss so trash chains in the same zone stay local.
+-- Named bosses by category (lowercase). Several bosses appear in
+-- more than one content type (Ark Angels: HTMB + Escha Geas Fete +
+-- Crystal Paradise Master Trial; Arch-Ultima/Omega: Limbus +
+-- Sealed Fate; Shadow Lord: HTMB + Unafraid of the Dark;
+-- Alexander/Odin/Bahamut: HTMB + Master Trials), so classify
+-- checks Master Trial combos first, then the arena zone, and only
+-- then boss names. Boss-name-only matching misfiled Ark Angel TT
+-- (La'Loff HTMB) as a Master Trial before v1.10.4.
 local BOSSES = {
  ['Sortie'] = {'aminon','dhartok','gartell','triboulex','aita',
   'degei','skomora','leshonn','ghatjot'},
  ['Odyssey'] = {'bumba','ngai','kalunga','mboze','ongo','xevioso',
   'arebati','gogmagog','dealan-dhe','marmorkrebs','henwen',
-  'uragnite','sengann','bztavian','triboulex'},
+  'uragnite','sengann','bztavian'},
  ['Dynamis Divergence'] = {'disjoined galka','disjoined elvaan',
   'disjoined hume','disjoined mithra','disjoined tarutaru',
-  'aurix','obstatrix','halphas','arch archon','fete'},
+  'aurix','obstatrix','halphas','arch archon'},
  ['Omen'] = {'kei','kyou','gin','fu','ou','glassy craver',
   'glassy gorger','glassy thinker','sweetwater','caturae'},
  ['Geas Fete'] = {'schah','albuch','vinipata','zerde','yakshi',
-  'duke vepar','pazuzu','woc','warder of courage','kouryu',
+  'duke vepar','pazuzu','warder of courage','kouryu',
   'maju','yakushi','naga raja','syou','azeban','mireu',
   'sarsaok','tumult curator','erythros','neak','jailer of love',
-  'absolute virtue','pandemonium warden'},
- ['Limbus'] = {'proto-ultima','proto-omega','arch ultima',
-  'arch omega','ultima','omega'},
- ['High Tier BF'] = {'ark angel','divine might','shadow lord','kam\'lanaut',
-  'eald\'narche','primal','odin','alexander','lilith','cait sith',
-  'fenrir','diabolos','bahamut','omega','ultima','tenzen',
-  'shantotto','maat','avesta','lady lilith','high tier'},
- ['Master Trials'] = {'ark angel','master trial','shinryu',
-  'warder of courage','tumult curator','absolute virtue',
-  'pandemonium warden','jailer of love','kouryu'},
+  'absolute virtue','pandemonium warden','ark angel','kirin',
+  'genbu','seiryu','suzaku','byakko'},
+ ['Limbus'] = {'proto-ultima','proto-omega','arch-ultima',
+  'arch-omega','arch ultima','arch omega','ultima','omega'},
+ ['High Tier BF'] = {'ark angel','divine might','shadow lord',
+  'kam\'lanaut','eald\'narche','odin','alexander','lilith',
+  'cait sith','fenrir','diabolos','bahamut','omega','ultima',
+  'tenzen','shantotto','maat','avesta','lady lilith','promathia',
+  'ifrit prime','shiva prime','garuda prime','titan prime',
+  'ramuh prime','leviathan prime','high tier'},
+ -- Only names unique to Master Trials; shared bosses are caught
+ -- by the combo rules in is_master_trial below.
+ ['Master Trials'] = {'brunhilde','gerhilde','grimgerde',
+  'helmwige','ortlinde','rossweisse','schwertleite','siegrune',
+  'waltraute','tzee xicu','bloodcrown brradhod',
+  'za\'dha adamantking'},
 }
+-- Arena zones, most specific first (Ra'Kaznar Inner Court is the
+-- Oathsworn Blade Master Trial, not Sortie; Reisenjima Sanctorium
+-- is Heroines' Combat II, not Omen/Geas Fete).
 local ZONE_CAT = {
- {'ra\'kaznar','Sortie'}, {'walk of echoes','Odyssey'},
- {'dynamis','Dynamis Divergence'}, {'reisenjima henge','Omen'},
- {'maquette abdhaljs','Ambuscade'}, {'escha','Geas Fete'},
- {'temenos','Limbus'}, {'apollyon','Limbus'},
+ {'ra\'kaznar inner court','Master Trials'},
+ {'reisenjima sanctorium','Master Trials'},
+ {'garden of ru\'hmet','Master Trials'},
+ {'reisenjima henge','Omen'},
+ {'maquette abdhaljs','Ambuscade'},
  {'la\'loff','High Tier BF'}, {'celestial nexus','High Tier BF'},
  {'stellar fulcrum','High Tier BF'}, {'throne room','High Tier BF'},
  {'qu\'bia arena','High Tier BF'}, {'balga','High Tier BF'},
  {'waughroom','High Tier BF'}, {'horlais peak','High Tier BF'},
+ {'sealion','High Tier BF'}, {'empyreal paradox','High Tier BF'},
+ {'monarch linn','High Tier BF'}, {'jade sepulcher','High Tier BF'},
+ {'talacca cove','High Tier BF'}, {'cloister','High Tier BF'},
+ {'full moon fountain','High Tier BF'},
+ {'temenos','Limbus'}, {'apollyon','Limbus'},
+ {'walk of echoes','Odyssey'},
+ {'dynamis','Dynamis Divergence'},
+ {'escha','Geas Fete'},
+ {'ra\'kaznar','Sortie'},
 }
 local ARENA_CAT = {Omen=true, ['High Tier BF']=true,
     Ambuscade=true, ['Master Trials']=true}
@@ -1148,6 +1172,103 @@ local function current_zone()
     end
     return zid, zname
 end
+-- Word-boundary name match: 'ou' must not match inside 'courage',
+-- 'gin' must not match inside other names, etc.
+local function name_match(name, pat)
+    local i = 1
+    while true do
+        local a, b = name:find(pat, i, true)
+        if not a then return false end
+        local before = a > 1 and name:sub(a - 1, a - 1) or ''
+        local after = name:sub(b + 1, b + 1)
+        if not before:match('[a-z]') and not after:match('[a-z]') then
+            return true
+        end
+        i = a + 1
+    end
+end
+local function has_boss(names, pat)
+    for _, n in ipairs(names) do
+        if name_match(n, pat) then return true end
+    end
+    return false
+end
+local function has_any_boss(names, pats)
+    for _, pat in ipairs(pats) do
+        if has_boss(names, pat) then return true end
+    end
+    return false
+end
+local function count_bosses(names, pats)
+    local n = 0
+    for _, pat in ipairs(pats) do
+        if has_boss(names, pat) then n = n + 1 end
+    end
+    return n
+end
+-- The seven Master Trials reuse HTMB/Limbus/Geas bosses, so they
+-- are identified by the combination (or their unique adds), never
+-- by a single shared boss name.
+local function is_master_trial(names, zone)
+    local valkyries = BOSSES['Master Trials']
+    if has_any_boss(names, valkyries) then return true end
+    -- Crystal Paradise: Ark Angels WITH the Zilart brothers.
+    -- Ark Angels alone are HTMB (La'Loff) or Geas Fete (Escha).
+    if has_boss(names, 'ark angel') and has_any_boss(names,
+        {'kam\'lanaut', 'eald\'narche'}) then return true end
+    -- Black and White: Alexander + Odin (either alone is HTMB).
+    if has_boss(names, 'alexander') and has_boss(names, 'odin') then
+        return true
+    end
+    if zone:find('alzadaal', 1, true) and has_any_boss(names,
+        {'alexander', 'odin'}) then return true end
+    -- Unafraid of the Dark: Shadow Lord + a Beastmen leader.
+    if has_boss(names, 'shadow lord') and has_any_boss(names,
+        {'tzee xicu', 'bloodcrown brradhod',
+         'za\'dha adamantking'}) then return true end
+    -- Sealed Fate: Arch-Ultima AND Arch-Omega together (each
+    -- alone is Limbus), or either in the Garden of Ru'Hmet.
+    local arch_u = has_any_boss(names, {'arch-ultima', 'arch ultima'})
+    local arch_o = has_any_boss(names, {'arch-omega', 'arch omega'})
+    if arch_u and arch_o then return true end
+    if zone:find('ru\'hmet', 1, true) and (arch_u or arch_o) then
+        return true
+    end
+    -- Wings of War: Chaos + Bahamut (Bahamut alone is HTMB).
+    if has_boss(names, 'chaos') and has_boss(names, 'bahamut') then
+        return true
+    end
+    if zone:find('throne room', 1, true)
+        and has_boss(names, 'chaos') then return true end
+    -- Oathsworn Blade: August + Teodor (Naakuals join them; a
+    -- lone Naakual is Wildskeeper/Odyssey, and the Inner Court
+    -- zone rule below catches the trial itself).
+    if has_boss(names, 'august') and has_boss(names, 'teodor') then
+        return true
+    end
+    -- Heroines' Combat II: several heroines together (the
+    -- Sanctorium zone rule below also catches it).
+    if count_bosses(names, {'iroha','lion','prishe','nashmeira',
+        'lilisette','arciela'}) >= 2 then return true end
+    return false
+end
+local function zone_category(zone)
+    for _, zc in ipairs(ZONE_CAT) do
+        if zone:find(zc[1], 1, true) then
+            -- Old Dynamis is not Dynamis Divergence.
+            if zc[1] == 'dynamis'
+                and not zone:find('[d]', 1, true)
+                and not zone:find('divergence', 1, true) then
+                return nil
+            end
+            return zc[2]
+        end
+    end
+    return nil
+end
+local function boss_in_category(names, cat)
+    return has_any_boss(names, BOSSES[cat] or {})
+end
 -- Returns category, important(bool). Manual tag wins + important.
 local function classify_fight(f)
     local manual = canon_category(settings.category)
@@ -1156,27 +1277,28 @@ local function classify_fight(f)
     local names = {}
     for n in pairs(f.enemies or {}) do names[#names+1] = n:lower() end
     if f.target_name then names[#names+1] = f.target_name:lower() end
-    for _, cat in ipairs({'Sortie','Odyssey','Master Trials',
-        'Omen','Dynamis Divergence','Geas Fete','Limbus',
-        'High Tier BF'}) do
-        local bosses = BOSSES[cat] or {}
-        for _, n in ipairs(names) do
-            for _, b in ipairs(bosses) do
-                if n == b or n:find(b, 1, true) then
-                    return cat, true
-                end
-            end
-        end
+    local zone = (f.zone or ''):lower()
+    if is_master_trial(names, zone) then
+        return 'Master Trials', true
     end
     for _, n in ipairs(names) do
-        if n:find('locus ', 1, true) or n:find('apex ', 1, true) then
+        if n:sub(1, 6) == 'locus ' or n:sub(1, 5) == 'apex ' then
             return 'Exemplar', false
         end
     end
-    local zone = (f.zone or ''):lower()
-    for _, zc in ipairs(ZONE_CAT) do
-        if zone:find(zc[1], 1, true) then
-            return zc[2], ARENA_CAT[zc[2]] == true
+    -- Arena zone beats boss name: the same boss is different
+    -- content in different arenas (Ark Angel TT in La'Loff is
+    -- High Tier BF, in Escha Ru'Aun it is Geas Fete).
+    local zcat = zone_category(zone)
+    if zcat then
+        return zcat, ARENA_CAT[zcat] == true
+            or boss_in_category(names, zcat)
+    end
+    for _, cat in ipairs({'Sortie','Odyssey','Omen',
+        'Dynamis Divergence','High Tier BF','Geas Fete','Limbus',
+        'Master Trials'}) do
+        if boss_in_category(names, cat) then
+            return cat, true
         end
     end
     return 'Other', false

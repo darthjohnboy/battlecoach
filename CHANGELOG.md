@@ -1,3 +1,26 @@
+## 1.10.4
+
+- Category fix: Ark Angel TT (and the other Ark Angels / Divine
+  Might) in La'Loff Amphitheater filed as Master Trials instead of
+  High Tier BF - 'ark angel' was in both boss lists and Master
+  Trials was checked first. Classification now checks Master Trial
+  combinations first (Crystal Paradise = Ark Angels + Kam'lanaut /
+  Eald'narche, Sealed Fate = Arch-Ultima + Arch-Omega, Black and
+  White = Alexander + Odin, Unafraid of the Dark = Shadow Lord +
+  Beastmen leader, Wings of War = Chaos + Bahamut, Oathsworn Blade
+  = August + Teodor, Heroines' Combat II), then the arena zone
+  (La'Loff = High Tier BF, Escha = Geas Fete, Temenos/Apollyon =
+  Limbus, Ra'Kaznar Inner Court / Reisenjima Sanctorium / Garden
+  of Ru'Hmet = Master Trials), then boss names. Audit fixes in the
+  same pass: Warder of Courage / Tumult Curator / Absolute Virtue /
+  Pandemonium Warden / Jailer of Love / Kouryu are Geas Fete, not
+  Master Trials; Triboulex is Sortie-only (was also Odyssey);
+  short Omen names (Ou/Fu/Gin/Kei) no longer substring-match inside
+  other names ('ou' in 'courage'); old Dynamis no longer files as
+  Dynamis Divergence; avatar Prime HTMBs and Escha gods added.
+  Already-uploaded fights keep their stored category - delete and
+  re-upload (//coach upload) any misfiled log you want corrected.
+
 ## 1.10.3
 
 - WS efficiency fixed on EP sessions: it always exported empty
