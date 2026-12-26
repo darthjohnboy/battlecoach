@@ -142,6 +142,8 @@ your DPS/accuracy/WS, damage taken and biggest hit, hate and HP,
 the coach's top recommendations live, and the last events.
 Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Feat] [Hide] - click them ([Feat] lists feature toggles).
 Drag the panel anywhere else to move it; position is saved.
+The panel updates in near-real time (checked ~10x/sec, redrawn
+only when something on it actually changed).
 
 Skin: `//coach skin xi` (default) gives the panel the native FFXI
 window look - dark navy, pale blue-white frame, serif font, navy
@@ -174,7 +176,7 @@ Panel size: `//coach font 14` (8-20, saved; panel resizes).
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.9.1. Author: Bruno.
+Version 1.10.1. Author: Bruno.
 
 ## Auto-upload to checklist charts
 

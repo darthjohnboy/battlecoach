@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.0
+BattleCoach v1.10.1
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.0'
+_addon.version = '1.10.1'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -2845,9 +2845,16 @@ local function fight_lines(f, state, state_color)
     return lines
 end
 
+-- v1.10.1 realtime panel: prerender re-renders at ~10Hz, but the
+-- texts object is only touched when the panel text or visibility
+-- actually changed, so an idle/unchanged panel costs no redraw.
+local render_cache = {body = nil, visible = nil}
 local function render()
     if not settings.visible then
-        box:visible(false)
+        if render_cache.visible ~= false then
+            render_cache.visible = false
+            box:visible(false)
+        end
         skin_sync_visuals()
         return
     end
@@ -2874,8 +2881,17 @@ local function render()
             C.coach .. ep_panel_line() .. C.white)
     end
     panel_lines = #lines
-    box.body = table.concat(lines, '\n')
-    box:visible(true)
+    local body = table.concat(lines, '\n')
+    if body ~= render_cache.body
+            or render_cache.visible ~= true then
+        render_cache.body = body
+        render_cache.visible = true
+        box.body = body
+        box:visible(true)
+    end
+    -- Always sync: frame/picture glue while dragging, and extents
+    -- can settle a tick after a body change (sync itself is
+    -- key-cached, so this is cheap when nothing moved).
     skin_sync_visuals()
 end
 
@@ -2957,7 +2973,7 @@ windower.register_event('prerender', function()
     ep_poll()
     if aoe_mod then aoe_mod.tick() end
     local now = os.clock()
-    if now - last_render >= 0.5 then
+    if now - last_render >= 0.1 then
         last_render = now
         render()
     else
