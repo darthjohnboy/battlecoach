@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.2
+BattleCoach v1.10.3
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.2'
+_addon.version = '1.10.3'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -1791,6 +1791,7 @@ local function ep_start()
           tracked = {}, recent_kills = {}, buff_secs = {},
           party_buffs = {}, party_debuffs = {}, recent = {},
           sample_secs = 0, last_sample = 0, jobs = {},
+          ws = {}, ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
           self_job = nil, zone = zname, zone_id = zid}
     capture_jobs(EP)
     chat('EP session started' ..
@@ -1807,6 +1808,11 @@ local function ep_stop()
     S.category, S.important, S.session = 'Exemplar', true, st
     S.zone, S.zone_id = EP.zone, EP.zone_id
     S.party, S.deaths = EP.party, EP.deaths
+    -- v1.10.3: WS efficiency was always empty on EP sessions:
+    -- self WS landed in the per-mob fight (reset each chain)
+    -- and the session export carried a fresh empty ws list.
+    S.ws, S.ws_miss, S.ws_tp_sum = EP.ws or {}, EP.ws_miss or 0,
+        EP.ws_tp_sum or 0
     S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
     S.party_debuffs = EP.party_debuffs
     capture_jobs(EP)
@@ -1964,6 +1970,10 @@ windower.register_event('action', function(act)
         return
     end
 
+    -- One WS row per use, not per target hit: an AoE WS packet
+    -- loops targets, and counting each as a WS (with TP already
+    -- spent on the later ones) wrecked count/avg TP.
+    local ws_packet_row, ep_ws_packet_row = nil, nil
     for _, t in ipairs(act.targets) do
         local target_is_me = t.id == me.id
         -- v1.3.6 hate fallbacks: target_index is often 0 even on
@@ -2075,6 +2085,11 @@ windower.register_event('action', function(act)
                         and F.ws[#F.ws] then
                         F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
                             + a.add_effect_param
+                        if EP and EP.ws and EP.ws[#EP.ws] then
+                            EP.ws[#EP.ws].sc =
+                                (EP.ws[#EP.ws].sc or 0)
+                                + a.add_effect_param
+                        end
                     end
                     log_event('skillchain ' .. a.add_effect_param)
                 end
@@ -2099,33 +2114,74 @@ windower.register_event('action', function(act)
             elseif actor_is_me and act.category == 3 then
                 touch_combat(t.id)
                 local miss = WS_MISS[a.message] and true or false
-                local now_tp = (me.vitals and me.vitals.tp) or 0
-                local tp = now_tp
-                if tp_cache >= 1000 and os.time() - tp_cache_at <= 5
-                   and tp_cache > tp then
-                    tp = tp_cache
+                if ws_packet_row then
+                    -- Same WS, another target: fold damage/SC
+                    -- into the one row; TP counted once.
+                    ws_packet_row.dmg = ws_packet_row.dmg + dmg
+                    if not miss then ws_packet_row.miss = false end
+                    if ep_ws_packet_row then
+                        ep_ws_packet_row.dmg =
+                            ep_ws_packet_row.dmg + dmg
+                        if not miss then
+                            ep_ws_packet_row.miss = false
+                        end
+                    end
+                else
+                    local now_tp = (me.vitals and me.vitals.tp) or 0
+                    local tp = now_tp
+                    if tp_cache >= 1000
+                       and os.time() - tp_cache_at <= 5
+                       and tp_cache > tp then
+                        tp = tp_cache
+                    end
+                    tp_cache, tp_cache_at = 0, 0
+                    local ws_at = math.max(0, os.time() - F.start)
+                    ws_packet_row = {name = name, dmg = dmg,
+                        miss = miss, tp = tp, at = ws_at, sc = 0,
+                        interval = F.last_ws_at
+                            and (ws_at - F.last_ws_at) or nil}
+                    F.ws[#F.ws + 1] = ws_packet_row
+                    F.last_ws_at = ws_at
+                    F.ws_tp_sum = F.ws_tp_sum + tp
+                    if miss then F.ws_miss = F.ws_miss + 1 end
+                    if EP then
+                        -- Mirror into the EP session aggregate
+                        -- (session-relative time/interval), or
+                        -- session WS efficiency exports empty.
+                        EP.ws = EP.ws or {}
+                        local ep_at = math.max(0,
+                            os.time() - EP.start)
+                        ep_ws_packet_row = {name = name,
+                            dmg = dmg, miss = miss, tp = tp,
+                            at = ep_at, sc = 0,
+                            interval = EP.last_ws_at
+                                and (ep_at - EP.last_ws_at) or nil}
+                        EP.ws[#EP.ws + 1] = ep_ws_packet_row
+                        EP.last_ws_at = ep_at
+                        EP.ws_tp_sum = (EP.ws_tp_sum or 0) + tp
+                        if miss then
+                            EP.ws_miss = (EP.ws_miss or 0) + 1
+                        end
+                    end
+                    log_event(string.format(
+                        'WS %s %s on %s (TP %d)', name,
+                        miss and 'MISS' or tostring(dmg),
+                        mob_name(t.id), tp))
                 end
-                tp_cache, tp_cache_at = 0, 0
-                local ws_at = math.max(0, os.time() - F.start)
-                F.ws[#F.ws + 1] = {name = name, dmg = dmg,
-                    miss = miss, tp = tp, at = ws_at, sc = 0,
-                    interval = F.last_ws_at
-                        and (ws_at - F.last_ws_at) or nil}
-                F.last_ws_at = ws_at
-                F.ws_tp_sum = F.ws_tp_sum + tp
-                if miss then F.ws_miss = F.ws_miss + 1 end
                 if dmg > 0 then
                     F.dealt = F.dealt + dmg
                     add_to(F.by_dealt, name, dmg)
                 end
-                log_event(string.format('WS %s %s on %s (TP %d)',
-                    name, miss and 'MISS' or tostring(dmg),
-                    mob_name(t.id), tp))
                 if a.has_add_effect and is_skillchain_msg(
                         a.add_effect_message)
                     and (a.add_effect_param or 0) > 0 then
-                    F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
+                    ws_packet_row.sc = (ws_packet_row.sc or 0)
                         + a.add_effect_param
+                    if ep_ws_packet_row then
+                        ep_ws_packet_row.sc =
+                            (ep_ws_packet_row.sc or 0)
+                            + a.add_effect_param
+                    end
                 end
 
             elseif actor_is_me and act.category == 4 then

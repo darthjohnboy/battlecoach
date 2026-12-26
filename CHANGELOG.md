@@ -1,3 +1,17 @@
+## 1.10.3
+
+- WS efficiency fixed on EP sessions: it always exported empty
+  (count 0) because self weapon skills landed in the per-mob
+  fight, which resets each chain, and the session export carried
+  a fresh empty WS list. Sessions now aggregate your WS (name,
+  damage, SC, pre-fire TP, interval) across the whole session,
+  so the WS tab shows count / avg dmg / dmg per 1000 TP / held
+  2000+ like a normal fight. Also: one WS row per use, not per
+  target hit - an AoE WS no longer counts once per mob with TP
+  already spent on the later rows. Charts WS tab falls back to
+  parse WS totals (no TP) for pre-1.10.3 session uploads instead
+  of showing blank.
+
 ## 1.10.2
 
 - Multibox upload fix: each fight is stamped with the character
