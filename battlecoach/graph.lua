@@ -153,7 +153,9 @@ function graph.html(f)
     local dealt, dealt_total = rows_for(f, 'dealt', dur)
     local taken, taken_total = rows_for(f, 'taken', dur)
     local healed, healed_total = rows_for(f, 'healed', dur)
-    local title = esc(f.target_name or 'Fight')
+    local title = esc(f.target_name or 'Fight') ..
+        ((f.category == 'High Tier BF' and f.difficulty)
+         and (' [' .. esc(f.difficulty) .. ']') or '')
     local mins = 'Entire Fight ' .. string.format('%d:%02d', math.floor(dur / 60), dur % 60)
     if f.session then
         mins = mins:gsub('Entire Fight', 'Session')
@@ -764,6 +766,7 @@ function graph.json(f)
         num(sj.sub_job_level))
     return string.format(
         '{"version":1,"uploader":%s,"target":%s,"category":%s,"zone":%s,' ..
+        '"difficulty":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
         '"party_buffs":{%s},"party_debuffs":{%s},' ..
@@ -772,7 +775,9 @@ function graph.json(f)
         '"phases":[%s],"events":[%s],"self_job":%s,"jobs":{%s}}',
         jesc(f.uploader or (f.self_job and f.self_job.name) or ''),
         jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
-        jesc(f.zone or ''), dur, f.start or 0, session,
+        jesc(f.zone or ''),
+        jesc(f.category == 'High Tier BF' and f.difficulty or ''),
+        dur, f.start or 0, session,
         num(f.sample_secs or dur), table.concat(party, ','),
         table.concat(deaths, ','), table.concat(buffs, ','),
         table.concat(party_buffs, ','),

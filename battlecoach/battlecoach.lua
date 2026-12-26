@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.5
+BattleCoach v1.10.6
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -19,6 +19,7 @@ Commands:
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
   //coach category <name|auto|list>  tag category (auto = detect)
+  //coach diff <ve|e|n|d|vd|off>  HTMB difficulty tag (sticky)
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
   //coach skin [xi|plain]  panel skin (bare = toggle, default xi)
@@ -29,7 +30,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.5'
+_addon.version = '1.10.6'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -47,6 +48,7 @@ local defaults = {
     upload_min_secs = 45,
     prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
+    difficulty = '', -- HTMB tag VE/E/N/D/VD; '' = untagged
     live = true,
     skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
     features = {bosshp = true, mechanics = true, bestkill = true,
@@ -205,6 +207,7 @@ local function new_fight(now)
         party = {}, -- v1.4 graph: per-friendly buckets
         phases = {}, graph_events = {}, -- Aminon analysis
         enemies = {}, category = nil, zone = nil, zone_id = nil,
+        difficulty = nil,
         important = false,
         boss_hp = {}, boss_name = nil, last_boss_at = -99,
         last_boss_hpp = nil, party_debuffs = {}, recent = {},
@@ -1139,6 +1142,34 @@ local function canon_category(name)
     end
     return nil
 end
+-- v1.10.6 HTMB difficulty: the client does not expose the chosen
+-- battlefield difficulty (no mob level, no entry chat line), so
+-- it is a sticky manual tag: //coach diff d before entering (or
+-- during / right after the fight - it retags the current/last
+-- fight for re-upload). Sticky so farming the same HTMB does not
+-- need retyping; panel + report show it, //coach diff off clears.
+-- Only exported on High Tier BF fights.
+local DIFF_LABEL = {VE='Very Easy', E='Easy', N='Normal',
+    D='Difficult', VD='Very Difficult'}
+local DIFF_ALIAS = {ve='VE', veryeasy='VE', e='E', easy='E',
+    n='N', normal='N', d='D', difficult='D', hard='D',
+    vd='VD', verydifficult='VD'}
+local function canon_difficulty(name)
+    if not name then return nil end
+    local k = tostring(name):lower():gsub('[^%a]+','')
+    return DIFF_ALIAS[k]
+end
+local function difficulty_label(code)
+    return code and DIFF_LABEL[code] or nil
+end
+-- Stamp f from the sticky tag (current fight at start, or a
+-- retag). Returns the code stamped, or nil.
+local function stamp_difficulty(f)
+    if not f then return nil end
+    local code = canon_difficulty(settings.difficulty)
+    f.difficulty = code
+    return code
+end
 -- Named bosses by category (lowercase). Several bosses appear in
 -- more than one content type (Ark Angels: HTMB + Escha Geas Fete +
 -- Crystal Paradise Master Trial; Arch-Ultima/Omega: Limbus +
@@ -1371,6 +1402,7 @@ local function start_fight(target_id)
     F.target_id = target_id
     F.target_name = target_id and mob_name(target_id) or nil
     F.zone_id, F.zone = current_zone()
+    stamp_difficulty(F)
     capture_jobs(F)
     if target_id and is_enemy(target_id) then
         F.mobs[target_id] = true
@@ -1570,8 +1602,11 @@ local function report_lines(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local lines = {}
     lines[#lines + 1] = string.format(
-        '=== BattleCoach report: %s, %ds ===',
-        f.target_name or 'fight', dur)
+        '=== BattleCoach report: %s%s, %ds ===',
+        f.target_name or 'fight',
+        f.difficulty and (' [' .. f.difficulty .. ' - ' ..
+            (difficulty_label(f.difficulty) or '') .. ']') or '',
+        dur)
     lines[#lines + 1] = string.format(
         'Dealt %d (%.0f dps) | Taken %d (%.0f/sec) | Healed %d',
         f.dealt, f.dealt / dur, f.taken, f.taken / dur, f.healed)
@@ -1717,6 +1752,10 @@ end
 local function save_graph(f)
     if f then
         f.features = feature_snapshot()
+        if not f.session then
+            f.category, f.important = classify_fight(f)
+        end
+        if not f.difficulty then stamp_difficulty(f) end
         capture_jobs(f)
     end
     if not graph_mod then return nil end
@@ -1801,6 +1840,7 @@ local function queue_upload(f, force)
     local dur = math.max(0, (f.ended or os.time()) - (f.start or 0))
     if f.session then f.category, f.important = 'Exemplar', true
     else f.category, f.important = classify_fight(f) end
+    if not f.difficulty then stamp_difficulty(f) end
     if not force then
         if not settings.upload_auto then
             return false, 'auto-upload off'
@@ -1841,7 +1881,9 @@ local function queue_upload(f, force)
         end
     end
     if launched then
-        return true, 'upload queued [' .. (f.category or 'Other') .. ']: ' .. name
+        return true, 'upload queued [' .. (f.category or 'Other') ..
+            (f.category == 'High Tier BF' and f.difficulty
+             and (' ' .. f.difficulty) or '') .. ']: ' .. name
     end
     return true, 'upload queued: ' .. name ..
         ' (helper not launched - run Upload-BattleCoach.ps1)'
@@ -2599,8 +2641,29 @@ windower.register_event('action message',
 -- campaign bonus line; both are real EP, so both count. Only
 -- your own gains (party members' lines name them, not you).
 windower.register_event('incoming text', function(original)
-    if not EP or not original then return end
+    if not original then return end
     local line = original:gsub('\30.', ''):gsub('\31.', '')
+    -- Opportunistic HTMB auto-detect: if a system line ever names
+    -- the battlefield difficulty, take it (manual tag still wins
+    -- if set after). Restricted to lines mentioning difficulty/
+    -- battlefield so player chat cannot false-tag a fight.
+    local low = line:lower()
+    if (low:find('difficulty', 1, true)
+        or low:find('battlefield', 1, true)) then
+        local code = low:find('very difficult', 1, true) and 'VD'
+            or low:find('very easy', 1, true) and 'VE'
+            or low:find('difficult', 1, true) and 'D'
+            or low:find('normal', 1, true) and 'N'
+            or low:find('easy', 1, true) and 'E' or nil
+        if code then
+            settings.difficulty = code
+            if F.active then F.difficulty = code end
+            pcall(function() settings:save() end)
+            chat('difficulty detected: ' .. code .. ' - ' ..
+                difficulty_label(code))
+        end
+    end
+    if not EP then return end
     local who, amt = line:match(
         '([%w]+) gains? ([%d,]+) exemplar points')
     if not amt then
@@ -3040,7 +3103,13 @@ local function fight_lines(f, state, state_color)
         '  ' .. state_color .. '[' .. state .. ']' .. C.white ..
         '  ' .. string.format('%d:%02d', math.floor(dur/60), dur%60)
     lines[#lines + 1] = C.dim .. 'vs ' .. C.white ..
-        trunc(f.target_name or 'waiting...', 34)
+        trunc(f.target_name or 'waiting...', 34) ..
+        (f.difficulty and ('  ' .. C.coach .. '[' ..
+            f.difficulty .. ']' .. C.white) or
+         (canon_difficulty(settings.difficulty)
+          and state == 'IDLE' and ('  ' .. C.coach .. '[diff ' ..
+            canon_difficulty(settings.difficulty) .. ']' ..
+            C.white) or ''))
     if feature_on('bosshp') and f.boss_hp and #f.boss_hp > 0 then
         lines[#lines + 1] = string.format('Boss HP %d%%  (%s)',
             f.boss_hp[#f.boss_hp].hpp,
@@ -3118,7 +3187,11 @@ local function render()
             C.title .. '== BattleCoach ==' .. C.white .. '  ' ..
                 C.idle .. '[IDLE]' .. C.white,
             'Waiting for a fight.',
-            'Logging starts on first damage.',
+            'Logging starts on first damage.' ..
+                (canon_difficulty(settings.difficulty)
+                 and (' HTMB diff tag: ' ..
+                      canon_difficulty(settings.difficulty))
+                 or ''),
             C.coach .. '-- COACH --' .. C.white,
             'Report + strategy recs after',
             '15 quiet seconds.',
@@ -3240,6 +3313,7 @@ local function help()
     chat('commands: //coach toggle on|off report log [n] ' ..
         'start stop reset auto on|off live on|off aoe graph ' ..
         'upload [now|auto on|off|status] category <name|auto|list> ' ..
+        'diff <ve|e|n|d|vd|off> ' ..
         'ep start|stop|status skin [xi|plain] ' ..
         'feature <name> on|off|list font <8-20> ' ..
         'update [check|auto on|off] ' ..
@@ -3409,6 +3483,38 @@ windower.register_event('addon command', function(...)
                 end
                 chat('category tagged: ' .. cat ..
                     ' (auto-uploads; //coach category auto to clear)')
+            end
+        end
+    elseif cmd == 'diff' or cmd == 'difficulty'
+            or cmd == 'htmb' then
+        local v = table.concat(args, ' ', 2):lower()
+        if v == '' or v == 'list' or v == 'status' then
+            local cur = canon_difficulty(settings.difficulty)
+            chat('HTMB difficulty tag: ' ..
+                (cur and (cur .. ' - ' .. difficulty_label(cur))
+                 or 'off') ..
+                ' | //coach diff ve|e|n|d|vd|off (sticky; ' ..
+                'retags current/last fight)')
+        elseif v == 'off' or v == 'auto' or v == 'clear'
+                or v == 'none' then
+            settings.difficulty = ''
+            if F.active then F.difficulty = nil end
+            if last_fight then last_fight.difficulty = nil end
+            save_pos(); render()
+            chat('HTMB difficulty tag off')
+        else
+            local code = canon_difficulty(v)
+            if not code then
+                chat('unknown difficulty. //coach diff ' ..
+                    've|e|n|d|vd|off')
+            else
+                settings.difficulty = code
+                if F.active then F.difficulty = code end
+                if last_fight then last_fight.difficulty = code end
+                save_pos(); render()
+                chat('HTMB difficulty tagged: ' .. code ..
+                    ' - ' .. difficulty_label(code) ..
+                    ' (sticky; //coach diff off to clear)')
             end
         end
     elseif cmd == 'ep' or cmd == 'exemplar' then

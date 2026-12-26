@@ -97,6 +97,7 @@ The full report and timeline are also saved to
 | `//coach upload` | Upload last fight to checklist charts now |
 | `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
+| `//coach diff <ve\|e\|n\|d\|vd\|off>` | HTMB difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
 | `//coach upload status` | Last upload result + prune state |
 | `//coach upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
 | `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
@@ -176,7 +177,7 @@ Panel size: `//coach font 14` (8-20, saved; panel resizes).
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.10.5. Author: Bruno.
+Version 1.10.6. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
@@ -188,6 +189,11 @@ and arena content (Omen, High Tier BF, Ambuscade, Master Trials); EP/trash chain
 local. Categories auto-detect from boss name + zone, or tag one
 yourself with `//coach category sortie` (clear with
 `//coach category auto`; tagged fights auto-upload).
+HTMB difficulty is not exposed by the client, so tag it with
+`//coach diff d` (ve/e/n/d/vd) before entering - it sticks
+across runs until `//coach diff off`, shows on the panel and
+report, and the charts/beta site show a [D] badge with a
+difficulty filter (best-kill compare matches difficulty too).
 `//coach upload` forces any last fight up regardless,
 `//coach upload auto off` stops auto-upload, and
 `//coach upload status` shows the last result. On the charts

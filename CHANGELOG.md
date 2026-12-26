@@ -1,3 +1,23 @@
+## 1.10.6
+
+- HTMB difficulty tag: the client does not expose the chosen
+  battlefield difficulty (no mob level, no entry chat line), so
+  `//coach diff ve|e|n|d|vd` sets a sticky tag (Very Easy /
+  Easy / Normal / Difficult / Very Difficult) before entering;
+  it also retags the current/last fight, so tagging right after
+  a kill + `//coach upload` fixes that log. `//coach diff off`
+  clears, bare `//coach diff` shows the current tag. Panel shows
+  [D] next to the target (and the sticky tag while idle), report
+  header and upload message carry it, fight.json exports
+  `difficulty` on High Tier BF fights only. If a system line
+  ever names the battlefield difficulty it is auto-detected
+  (restricted to difficulty/battlefield lines so chat cannot
+  false-tag). Receiver meta stores difficulty (needs Apps
+  Script redeploy); charts + beta site show a [D] badge, add a
+  difficulty filter (incl. Untagged), search matches it, and
+  Compare best kill only matches the same difficulty. Already-
+  uploaded HTMB logs stay untagged - retag + re-upload to fix.
+
 ## 1.10.5
 
 - Damaging job abilities no longer file as weapon skills.
