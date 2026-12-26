@@ -1,3 +1,11 @@
+## 1.10.7
+
+- Ambuscade difficulty uses the same tag: `//coach diff
+  ve|e|n|d|vd` now exports on Ambuscade fights too (panel,
+  report, upload message, fight.json, site [VD] badge +
+  difficulty filter, best-kill same-difficulty compare).
+  Sticky/retag/off behaviour unchanged.
+
 ## 1.10.6
 
 - HTMB difficulty tag: the client does not expose the chosen

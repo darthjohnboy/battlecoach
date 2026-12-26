@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.6
+BattleCoach v1.10.7
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -19,7 +19,7 @@ Commands:
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
   //coach category <name|auto|list>  tag category (auto = detect)
-  //coach diff <ve|e|n|d|vd|off>  HTMB difficulty tag (sticky)
+  //coach diff <ve|e|n|d|vd|off>  HTMB/Ambuscade difficulty tag (sticky)
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
   //coach skin [xi|plain]  panel skin (bare = toggle, default xi)
@@ -30,7 +30,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.6'
+_addon.version = '1.10.7'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -48,7 +48,7 @@ local defaults = {
     upload_min_secs = 45,
     prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
-    difficulty = '', -- HTMB tag VE/E/N/D/VD; '' = untagged
+    difficulty = '', -- HTMB/Ambuscade tag VE/E/N/D/VD; '' = untagged
     live = true,
     skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
     features = {bosshp = true, mechanics = true, bestkill = true,
@@ -1142,13 +1142,13 @@ local function canon_category(name)
     end
     return nil
 end
--- v1.10.6 HTMB difficulty: the client does not expose the chosen
+-- v1.10.6/7 HTMB + Ambuscade difficulty: the client does not expose the chosen
 -- battlefield difficulty (no mob level, no entry chat line), so
 -- it is a sticky manual tag: //coach diff d before entering (or
 -- during / right after the fight - it retags the current/last
 -- fight for re-upload). Sticky so farming the same HTMB does not
 -- need retyping; panel + report show it, //coach diff off clears.
--- Only exported on High Tier BF fights.
+-- Only exported on High Tier BF / Ambuscade fights.
 local DIFF_LABEL = {VE='Very Easy', E='Easy', N='Normal',
     D='Difficult', VD='Very Difficult'}
 local DIFF_ALIAS = {ve='VE', veryeasy='VE', e='E', easy='E',
@@ -1882,7 +1882,8 @@ local function queue_upload(f, force)
     end
     if launched then
         return true, 'upload queued [' .. (f.category or 'Other') ..
-            (f.category == 'High Tier BF' and f.difficulty
+            ((f.category == 'High Tier BF' or f.category == 'Ambuscade')
+             and f.difficulty
              and (' ' .. f.difficulty) or '') .. ']: ' .. name
     end
     return true, 'upload queued: ' .. name ..
@@ -3189,7 +3190,7 @@ local function render()
             'Waiting for a fight.',
             'Logging starts on first damage.' ..
                 (canon_difficulty(settings.difficulty)
-                 and (' HTMB diff tag: ' ..
+                 and (' diff tag: ' ..
                       canon_difficulty(settings.difficulty))
                  or ''),
             C.coach .. '-- COACH --' .. C.white,
@@ -3490,7 +3491,7 @@ windower.register_event('addon command', function(...)
         local v = table.concat(args, ' ', 2):lower()
         if v == '' or v == 'list' or v == 'status' then
             local cur = canon_difficulty(settings.difficulty)
-            chat('HTMB difficulty tag: ' ..
+            chat('difficulty tag (HTMB/Ambuscade): ' ..
                 (cur and (cur .. ' - ' .. difficulty_label(cur))
                  or 'off') ..
                 ' | //coach diff ve|e|n|d|vd|off (sticky; ' ..
@@ -3501,7 +3502,7 @@ windower.register_event('addon command', function(...)
             if F.active then F.difficulty = nil end
             if last_fight then last_fight.difficulty = nil end
             save_pos(); render()
-            chat('HTMB difficulty tag off')
+            chat('difficulty tag off')
         else
             local code = canon_difficulty(v)
             if not code then
@@ -3512,7 +3513,7 @@ windower.register_event('addon command', function(...)
                 if F.active then F.difficulty = code end
                 if last_fight then last_fight.difficulty = code end
                 save_pos(); render()
-                chat('HTMB difficulty tagged: ' .. code ..
+                chat('difficulty tagged: ' .. code ..
                     ' - ' .. difficulty_label(code) ..
                     ' (sticky; //coach diff off to clear)')
             end
