@@ -260,10 +260,29 @@ function graph.html(f)
         end
     end
     -- WS efficiency tab (v1.9)
-    local wh = {'<p class="note">Your weapon skills: damage per ' ..
-        '1000 TP spent is the efficiency number; held = fired ' ..
-        'at 2000+ TP.</p>'}
-    if not f.ws or #f.ws == 0 then
+    local wh = {'<p class="note">Party weapon skills. TP (and ' ..
+        'dmg/1000 TP) is only observable for the recording ' ..
+        'character; held = fired at 2000+ TP.</p>'}
+    if f.ws_all and #f.ws_all > 0 then
+        wh[#wh + 1] = '<table><thead><tr><th>At</th><th>Who</th>' ..
+            '<th>WS</th><th>Damage</th><th>SC</th><th>TP</th>' ..
+            '<th>dmg/1000TP</th><th>Interval</th></tr></thead><tbody>'
+        for _, w in ipairs(f.ws_all) do
+            wh[#wh + 1] = string.format(
+                '<tr><td>%d:%02d</td><td>%s</td><td>%s%s</td>' ..
+                '<td>%d</td><td>%d</td><td>%s</td><td>%s</td>' ..
+                '<td>%s</td></tr>',
+                math.floor((w.at or 0) / 60), (w.at or 0) % 60,
+                esc(w.who or ''), esc(w.name),
+                w.miss and ' MISS' or '', w.dmg or 0, w.sc or 0,
+                (w.tp or 0) > 0 and tostring(w.tp) or '-',
+                (w.tp or 0) > 0 and tostring(math.floor(
+                    ((w.dmg or 0) + (w.sc or 0))
+                    / (w.tp / 1000))) or '-',
+                w.interval and (w.interval .. 's') or '-')
+        end
+        wh[#wh + 1] = '</tbody></table>'
+    elseif not f.ws or #f.ws == 0 then
         wh[#wh + 1] = '<p>No weapon skills recorded.</p>'
     else
         local tot, held = 0, 0
@@ -717,6 +736,16 @@ function graph.json(f)
         #(f.ws or {}) > 0 and (f.ws_tp_sum or 0) / #f.ws or 0,
         (f.ws_tp_sum or 0) > 0 and ws_tot / (f.ws_tp_sum / 1000) or 0,
         num(ws_held), table.concat(ws_list, ','))
+    local ws_all = {}
+    for _, w in ipairs(f.ws_all or {}) do
+        ws_all[#ws_all + 1] = string.format(
+            '{"at":%s,"who":%s,"name":%s,"dmg":%s,"sc":%s,' ..
+            '"tp":%s,"miss":%s,"interval":%s}',
+            num(w.at), jesc(w.who or ''), jesc(w.name),
+            num(w.dmg), num(w.sc), num(w.tp),
+            w.miss and 'true' or 'false',
+            w.interval and num(w.interval) or 'null')
+    end
     local feat = {}
     for k, v in pairs(f.features or {}) do
         feat[#feat + 1] = jesc(k) .. ':' .. (v and 'true' or 'false')
@@ -772,6 +801,7 @@ function graph.json(f)
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
         '"party_buffs":{%s},"party_debuffs":{%s},' ..
         '"boss_hp":[%s],"boss_name":%s,"ws_efficiency":%s,' ..
+        '"ws_all":[%s],' ..
         '"features":{%s},' ..
         '"phases":[%s],"events":[%s],"self_job":%s,"jobs":{%s}}',
         jesc(f.uploader or (f.self_job and f.self_job.name) or ''),
@@ -785,7 +815,8 @@ function graph.json(f)
         table.concat(party_buffs, ','),
         buff_groups(f.party_debuffs),
         table.concat(boss_hp, ','), jesc(f.boss_name or ''),
-        ws_eff, table.concat(feat, ','),
+        ws_eff, table.concat(ws_all, ','),
+        table.concat(feat, ','),
         table.concat(phases, ','), table.concat(events, ','),
         self_job, table.concat(jobs, ','))
 end

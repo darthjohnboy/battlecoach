@@ -1,3 +1,16 @@
+## 1.10.8
+
+- WS tab no longer empty on the other client's upload: every
+  friendly's weapon skills are tracked (`ws_all` in fight.json,
+  Who column on site/local graph; TP still self-only). Site
+  rebuilds WS rows from timeline events for older uploads.
+- Skillchain damage credited once: the same SC add-effect
+  rides every participant's action (closer WS + wyvern breath),
+  which double-counted SC in totals/Parse/timeline. Deduped by
+  target+amount+message within 3s. Timeline now names the
+  chain (e.g. `Light (Stardiver)`) instead of showing the
+  closing WS as the skillchain; site dedupes/labels old rows.
+
 ## 1.10.7
 
 - Ambuscade difficulty uses the same tag: `//coach diff

@@ -177,7 +177,7 @@ Panel size: `//coach font 14` (8-20, saved; panel resizes).
 Copy the `battlecoach` folder into `Windower/addons/`, then
 `//lua load battlecoach`.
 
-Version 1.10.7. Author: Bruno.
+Version 1.10.8. Author: Bruno.
 
 ## Auto-upload to checklist charts
 

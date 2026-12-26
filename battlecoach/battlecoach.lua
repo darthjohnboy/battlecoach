@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.7
+BattleCoach v1.10.8
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -30,7 +30,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.7'
+_addon.version = '1.10.8'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -189,7 +189,7 @@ local function new_fight(now)
         last_combat = 0, target_name = nil, target_id = nil,
         events = {}, dealt = 0, taken = 0, healed = 0,
         melee_hit = 0, melee_miss = 0, ranged_hit = 0,
-        ranged_miss = 0, ws = {}, ws_miss = 0, ws_tp_sum = 0,
+        ranged_miss = 0, ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0,
         tp_overcap_secs = 0, tp_full_secs = 0,
         by_dealt = {}, by_taken = {}, enemy_moves = {},
         enemy_spells = {}, enemy_buff_casts = 0,
@@ -776,7 +776,7 @@ end
 -- Classify one action (actor friendly -> enemy, or enemy ->
 -- friendly for defense/spike). name = resolved action name.
 local function parse_action(act, t, a, name, actor_friendly,
-                            actor_npc, ids)
+                            actor_npc, ids, sc_dup)
     if not feature_on('parse') then return end
     local dmg = a.param or 0
     local msg = a.message
@@ -858,7 +858,8 @@ local function parse_action(act, t, a, name, actor_friendly,
             end
             if a.has_add_effect
                and (a.add_effect_param or 0) > 0 then
-                if is_skillchain_msg(a.add_effect_message) then
+                if is_skillchain_msg(a.add_effect_message)
+                   and not sc_dup then
                     pr.skillchain.tally =
                         pr.skillchain.tally + 1
                     pr.skillchain.damage =
@@ -1004,10 +1005,12 @@ local function graph_event(kind, who, detail, amt)
         return
     end
     if not F.active then return end
-    F.graph_events[#F.graph_events + 1] = {
+    local ev = {
         at = math.max(0, os.time() - F.start), kind = kind,
         who = who or '', detail = detail or '', amt = amt or 0}
+    F.graph_events[#F.graph_events + 1] = ev
     if #F.graph_events > 800 then table.remove(F.graph_events, 1) end
+    return ev
 end
 
 
@@ -1998,7 +2001,7 @@ local function ep_start()
           tracked = {}, recent_kills = {}, buff_secs = {},
           party_buffs = {}, party_debuffs = {}, recent = {},
           sample_secs = 0, last_sample = 0, jobs = {},
-          ws = {}, ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
+          ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
           self_job = nil, zone = zname, zone_id = zid}
     capture_jobs(EP)
     chat('EP session started' ..
@@ -2018,6 +2021,7 @@ local function ep_stop()
     -- v1.10.3: WS efficiency was always empty on EP sessions:
     -- self WS landed in the per-mob fight (reset each chain)
     -- and the session export carried a fresh empty ws list.
+    S.ws_all = EP.ws_all or {}
     S.ws, S.ws_miss, S.ws_tp_sum = EP.ws or {}, EP.ws_miss or 0,
         EP.ws_tp_sum or 0
     S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
@@ -2112,6 +2116,43 @@ local function unresolved_name(name)
         or name:match('^action %d+$')) ~= nil
 end
 
+local SC_NAMES = {'Light','Darkness','Gravitation',
+    'Fragmentation','Distortion','Fusion','Compression',
+    'Liquefaction','Induration','Reverberation','Transfixion',
+    'Scission','Detonation','Impaction'}
+local function skillchain_name(m)
+    if m and m >= 288 and m <= 301 then
+        return SC_NAMES[m - 287] end
+    if m and m >= 385 and m <= 397 then
+        return SC_NAMES[m - 384] end
+    if m == 302 or m == 398 then
+        return 'Cosmic Elucidation' end
+    if m == 732 then return 'Universal Enlightenment' end
+    if m == 767 or m == 769 then return 'Radiance' end
+    if m == 768 or m == 770 then return 'Umbra' end
+    return 'Skillchain'
+end
+-- v1.10.8: the same skillchain add-effect rides every
+-- participant's action packet (closer's WS AND the wyvern
+-- breath that opened it, same target/amount/message, ~1s
+-- apart - Darksyn/Rygor AATT Dec 26). Credit it once.
+local recent_sc = {}
+local function sc_is_duplicate(target_id, amt, msg)
+    local now = os.clock()
+    for i = #recent_sc, 1, -1 do
+        if now - recent_sc[i].at > 10 then
+            table.remove(recent_sc, i) end
+    end
+    for _, r in ipairs(recent_sc) do
+        if r.target == target_id and r.amt == amt
+           and r.msg == msg and now - r.at <= 3 then
+            return true
+        end
+    end
+    recent_sc[#recent_sc + 1] = {target = target_id,
+        amt = amt, msg = msg, at = now}
+    return false
+end
 is_skillchain_msg = function(m)
     -- 302 Cosmic Elucidation, 398, 732 Universal Enlightenment
     -- were missing before v1.10 (Parse table check).
@@ -2190,6 +2231,7 @@ windower.register_event('action', function(act)
     -- loops targets, and counting each as a WS (with TP already
     -- spent on the later ones) wrecked count/avg TP.
     local ws_packet_row, ep_ws_packet_row = nil, nil
+    local ws_all_row, ep_ws_all_row, ws_event_row = nil, nil, nil
     for _, t in ipairs(act.targets) do
         local target_is_me = t.id == me.id
         -- v1.3.6 hate fallbacks: target_index is often 0 even on
@@ -2215,6 +2257,14 @@ windower.register_event('action', function(act)
         end
         for _, a in ipairs(t.actions or {}) do
             local dmg = a.param or 0
+            local sc_dup = false
+            if actor_friendly and is_enemy(t.id)
+               and a.has_add_effect
+               and is_skillchain_msg(a.add_effect_message)
+               and (a.add_effect_param or 0) > 0 then
+                sc_dup = sc_is_duplicate(t.id,
+                    a.add_effect_param, a.add_effect_message)
+            end
             if (actor_friendly and is_enemy(t.id))
                or (actor_is_npc and is_friendly(t.id, ids)) then
                 if not F.active then
@@ -2222,7 +2272,7 @@ windower.register_event('action', function(act)
                         or act.actor_id)
                 end
                 parse_action(act, t, a, name, actor_friendly,
-                    actor_is_npc, ids)
+                    actor_is_npc, ids, sc_dup)
                 -- Additional-effect and spike (counter/Reprisal/
                 -- Retaliation) damage is the friendly's damage:
                 -- credit dealt like skillchains already are.
@@ -2266,8 +2316,80 @@ windower.register_event('action', function(act)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
                and F.active then
-                graph_event(act_is_ja and 'ja' or 'ws',
-                    mob_name(act.actor_id), name, dmg)
+                if act_is_ja then
+                    graph_event('ja', mob_name(act.actor_id),
+                        name, dmg)
+                else
+                    -- v1.10.8: track EVERY friendly's WS, not
+                    -- just the recording character's - the WS
+                    -- tab was empty on the other client's
+                    -- upload (Palisia copy of Darksyn's AATT).
+                    -- TP is only observable for yourself.
+                    local sc_amt = (a.has_add_effect
+                        and not sc_dup
+                        and is_skillchain_msg(
+                            a.add_effect_message))
+                        and (a.add_effect_param or 0) or 0
+                    local miss = WS_MISS[a.message] and true
+                        or false
+                    if ws_all_row then
+                        ws_all_row.dmg = ws_all_row.dmg + dmg
+                        ws_all_row.sc = ws_all_row.sc + sc_amt
+                        if not miss then
+                            ws_all_row.miss = false end
+                        if ws_event_row then
+                            ws_event_row.amt = ws_all_row.dmg
+                        end
+                        if ep_ws_all_row then
+                            ep_ws_all_row.dmg =
+                                ep_ws_all_row.dmg + dmg
+                            ep_ws_all_row.sc =
+                                ep_ws_all_row.sc + sc_amt
+                            if not miss then
+                                ep_ws_all_row.miss = false
+                            end
+                        end
+                    else
+                        local who = mob_name(act.actor_id)
+                        local at = math.max(0,
+                            os.time() - F.start)
+                        local interval = nil
+                        for i = #F.ws_all, 1, -1 do
+                            if F.ws_all[i].who == who then
+                                interval = at
+                                    - F.ws_all[i].at
+                                break
+                            end
+                        end
+                        ws_all_row = {who = who, name = name,
+                            dmg = dmg, sc = sc_amt, tp = 0,
+                            miss = miss, at = at,
+                            interval = interval}
+                        F.ws_all[#F.ws_all + 1] = ws_all_row
+                        ws_event_row = graph_event('ws', who,
+                            name, dmg)
+                        if EP then
+                            EP.ws_all = EP.ws_all or {}
+                            local ep_at = math.max(0,
+                                os.time() - EP.start)
+                            local ep_int = nil
+                            for i = #EP.ws_all, 1, -1 do
+                                if EP.ws_all[i].who == who then
+                                    ep_int = ep_at
+                                        - EP.ws_all[i].at
+                                    break
+                                end
+                            end
+                            ep_ws_all_row = {who = who,
+                                name = name, dmg = dmg,
+                                sc = sc_amt, tp = 0,
+                                miss = miss, at = ep_at,
+                                interval = ep_int}
+                            EP.ws_all[#EP.ws_all + 1] =
+                                ep_ws_all_row
+                        end
+                    end
+                end
             end
             if act.category == 4 and actor_friendly and F.active then
                 local ln3 = name:lower()
@@ -2284,14 +2406,16 @@ windower.register_event('action', function(act)
                 graph_event('spike', mob_name(t.id),
                     name .. ' from ' .. mob_name(act.actor_id), dmg)
             end
-            if a.has_add_effect and is_skillchain_msg(
-                    a.add_effect_message)
+            if a.has_add_effect and not sc_dup
+               and is_skillchain_msg(a.add_effect_message)
                and (a.add_effect_param or 0) > 0
                and actor_friendly and is_enemy(t.id)
                and (F.active or mob_involved(t.id, ids)) then
                 if not F.active then touch_combat(t.id) end
                 party_add(act.actor_id, 'dealt', a.add_effect_param)
-                note_sc(act.actor_id, a.add_effect_param, name)
+                note_sc(act.actor_id, a.add_effect_param,
+                    skillchain_name(a.add_effect_message)
+                    .. ' (' .. name .. ')')
                 if actor_is_me then
                     F.skillchains = F.skillchains + 1
                     F.sc_damage = F.sc_damage + a.add_effect_param
@@ -2381,6 +2505,9 @@ windower.register_event('action', function(act)
                             EP.ws_miss = (EP.ws_miss or 0) + 1
                         end
                     end
+                    if ws_all_row then ws_all_row.tp = tp end
+                    if ep_ws_all_row then
+                        ep_ws_all_row.tp = tp end
                     log_event(string.format(
                         'WS %s %s on %s (TP %d)', name,
                         miss and 'MISS' or tostring(dmg),
@@ -2390,8 +2517,8 @@ windower.register_event('action', function(act)
                     F.dealt = F.dealt + dmg
                     add_to(F.by_dealt, name, dmg)
                 end
-                if a.has_add_effect and is_skillchain_msg(
-                        a.add_effect_message)
+                if a.has_add_effect and not sc_dup
+                    and is_skillchain_msg(a.add_effect_message)
                     and (a.add_effect_param or 0) > 0 then
                     ws_packet_row.sc = (ws_packet_row.sc or 0)
                         + a.add_effect_param
