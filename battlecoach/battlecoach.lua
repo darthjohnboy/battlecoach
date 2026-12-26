@@ -454,6 +454,42 @@ local function is_friendly(id, ids)
     return false
 end
 
+-- Owner of a pet (wyvern/avatar/luopan) via party pet_index.
+-- Skillchain damage a pet closes is credited to its owner:
+-- the breath packet often lands before the master's WS packet
+-- carrying the same SC, and first-wins dedupe alone diverted
+-- the chain to the wyvern (Rygor, Dec 26).
+local function pet_owner(id)
+    if not id then return nil end
+    local me = windower.ffxi.get_player()
+    if me and me.pet_index then
+        local pet = get_mob_by_index_safe(me.pet_index)
+        if pet and pet.id == id then return me.id end
+    end
+    local ok, party = pcall(windower.ffxi.get_party)
+    if ok and party then
+        local found = nil
+        local function scan(tbl)
+            for _, m in pairs(tbl) do
+                if found then return end
+                if type(m) == 'table' and m.mob then
+                    if m.mob.pet_index then
+                        local pet = get_mob_by_index_safe(
+                            m.mob.pet_index)
+                        if pet and pet.id == id then
+                            found = m.mob.id
+                            return
+                        end
+                    end
+                elseif type(m) == 'table' then scan(m) end
+            end
+        end
+        scan(party)
+        return found
+    end
+    return nil
+end
+
 local function engaged_target_id()
     local ok, bt = pcall(windower.ffxi.get_mob_by_target, 'bt')
     if ok and bt and bt.id and is_enemy(bt.id) then return bt.id end
@@ -776,7 +812,7 @@ end
 -- Classify one action (actor friendly -> enemy, or enemy ->
 -- friendly for defense/spike). name = resolved action name.
 local function parse_action(act, t, a, name, actor_friendly,
-                            actor_npc, ids, sc_dup)
+                            actor_npc, ids, sc_dup, sc_credit_id)
     if not feature_on('parse') then return end
     local dmg = a.param or 0
     local msg = a.message
@@ -860,12 +896,19 @@ local function parse_action(act, t, a, name, actor_friendly,
                and (a.add_effect_param or 0) > 0 then
                 if is_skillchain_msg(a.add_effect_message)
                    and not sc_dup then
-                    pr.skillchain.tally =
-                        pr.skillchain.tally + 1
-                    pr.skillchain.damage =
-                        pr.skillchain.damage + a.add_effect_param
-                    if a.add_effect_param > pr.skillchain.max then
-                        pr.skillchain.max = a.add_effect_param
+                    -- pet-closed chain: owner's Parse row
+                    if not sc_credit_id
+                       or sc_credit_id == act.actor_id then
+                        pr.skillchain.tally =
+                            pr.skillchain.tally + 1
+                        pr.skillchain.damage =
+                            pr.skillchain.damage
+                            + a.add_effect_param
+                        if a.add_effect_param
+                           > pr.skillchain.max then
+                            pr.skillchain.max =
+                                a.add_effect_param
+                        end
                     end
                 elseif PARSE_MSG.add_effect[
                         a.add_effect_message] then
@@ -875,6 +918,22 @@ local function parse_action(act, t, a, name, actor_friendly,
                         pr.add_effect.damage + a.add_effect_param
                     if a.add_effect_param > pr.add_effect.max then
                         pr.add_effect.max = a.add_effect_param
+                    end
+                end
+            end
+        end
+        if a.has_add_effect and not sc_dup
+           and is_skillchain_msg(a.add_effect_message)
+           and (a.add_effect_param or 0) > 0
+           and sc_credit_id and sc_credit_id ~= act.actor_id then
+            local centries = parse_entries(sc_credit_id)
+            if centries then
+                for _, pr in ipairs(centries) do
+                    pr.skillchain.tally = pr.skillchain.tally + 1
+                    pr.skillchain.damage = pr.skillchain.damage
+                        + a.add_effect_param
+                    if a.add_effect_param > pr.skillchain.max then
+                        pr.skillchain.max = a.add_effect_param
                     end
                 end
             end
@@ -2146,12 +2205,13 @@ local function sc_is_duplicate(target_id, amt, msg)
     for _, r in ipairs(recent_sc) do
         if r.target == target_id and r.amt == amt
            and r.msg == msg and now - r.at <= 3 then
-            return true
+            return true, r
         end
     end
-    recent_sc[#recent_sc + 1] = {target = target_id,
-        amt = amt, msg = msg, at = now}
-    return false
+    local entry = {target = target_id, amt = amt, msg = msg,
+        at = now, ws_attached = false, self_attached = false}
+    recent_sc[#recent_sc + 1] = entry
+    return false, entry
 end
 is_skillchain_msg = function(m)
     -- 302 Cosmic Elucidation, 398, 732 Universal Enlightenment
@@ -2257,13 +2317,16 @@ windower.register_event('action', function(act)
         end
         for _, a in ipairs(t.actions or {}) do
             local dmg = a.param or 0
-            local sc_dup = false
+            local sc_dup, sc_entry = false, nil
+            local sc_credit_id = act.actor_id
             if actor_friendly and is_enemy(t.id)
                and a.has_add_effect
                and is_skillchain_msg(a.add_effect_message)
                and (a.add_effect_param or 0) > 0 then
-                sc_dup = sc_is_duplicate(t.id,
+                sc_dup, sc_entry = sc_is_duplicate(t.id,
                     a.add_effect_param, a.add_effect_message)
+                sc_credit_id = pet_owner(act.actor_id)
+                    or act.actor_id
             end
             if (actor_friendly and is_enemy(t.id))
                or (actor_is_npc and is_friendly(t.id, ids)) then
@@ -2272,7 +2335,7 @@ windower.register_event('action', function(act)
                         or act.actor_id)
                 end
                 parse_action(act, t, a, name, actor_friendly,
-                    actor_is_npc, ids, sc_dup)
+                    actor_is_npc, ids, sc_dup, sc_credit_id)
                 -- Additional-effect and spike (counter/Reprisal/
                 -- Retaliation) damage is the friendly's damage:
                 -- credit dealt like skillchains already are.
@@ -2325,11 +2388,19 @@ windower.register_event('action', function(act)
                     -- tab was empty on the other client's
                     -- upload (Palisia copy of Darksyn's AATT).
                     -- TP is only observable for yourself.
-                    local sc_amt = (a.has_add_effect
-                        and not sc_dup
-                        and is_skillchain_msg(
-                            a.add_effect_message))
-                        and (a.add_effect_param or 0) or 0
+                    local sc_amt = 0
+                    if a.has_add_effect
+                       and is_skillchain_msg(
+                           a.add_effect_message)
+                       and (a.add_effect_param or 0) > 0
+                       and sc_entry
+                       and not sc_entry.ws_attached then
+                        -- also on the duplicate WS packet when
+                        -- the breath landed first: chain shows
+                        -- on the closing WS row, credited once
+                        sc_amt = a.add_effect_param
+                        sc_entry.ws_attached = true
+                    end
                     local miss = WS_MISS[a.message] and true
                         or false
                     if ws_all_row then
@@ -2412,17 +2483,19 @@ windower.register_event('action', function(act)
                and actor_friendly and is_enemy(t.id)
                and (F.active or mob_involved(t.id, ids)) then
                 if not F.active then touch_combat(t.id) end
-                party_add(act.actor_id, 'dealt', a.add_effect_param)
-                note_sc(act.actor_id, a.add_effect_param,
+                party_add(sc_credit_id, 'dealt',
+                    a.add_effect_param)
+                note_sc(sc_credit_id, a.add_effect_param,
                     skillchain_name(a.add_effect_message)
                     .. ' (' .. name .. ')')
-                if actor_is_me then
+                if sc_credit_id == me.id then
                     F.skillchains = F.skillchains + 1
                     F.sc_damage = F.sc_damage + a.add_effect_param
                     F.dealt = F.dealt + a.add_effect_param
                     -- category 3 attaches in the WS branch below,
                     -- after the current WS row exists
-                    if (act.category == 1 or act.category == 2)
+                    if actor_is_me
+                        and (act.category == 1 or act.category == 2)
                         and F.ws[#F.ws] then
                         F.ws[#F.ws].sc = (F.ws[#F.ws].sc or 0)
                             + a.add_effect_param
@@ -2517,9 +2590,11 @@ windower.register_event('action', function(act)
                     F.dealt = F.dealt + dmg
                     add_to(F.by_dealt, name, dmg)
                 end
-                if a.has_add_effect and not sc_dup
+                if a.has_add_effect and sc_entry
+                    and not sc_entry.self_attached
                     and is_skillchain_msg(a.add_effect_message)
                     and (a.add_effect_param or 0) > 0 then
+                    sc_entry.self_attached = true
                     ws_packet_row.sc = (ws_packet_row.sc or 0)
                         + a.add_effect_param
                     if ep_ws_packet_row then

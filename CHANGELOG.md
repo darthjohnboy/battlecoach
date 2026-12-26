@@ -10,6 +10,10 @@
   target+amount+message within 3s. Timeline now names the
   chain (e.g. `Light (Stardiver)`) instead of showing the
   closing WS as the skillchain; site dedupes/labels old rows.
+  Pet-closed chains credit the owner, not the wyvern: breath
+  packets often land before the master's WS packet, so Rygor
+  was taking Darksyn's chain. Breath damage itself stays on
+  the pet; only the skillchain moves to the owner.
 
 ## 1.10.7
 
