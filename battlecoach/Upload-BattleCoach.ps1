@@ -20,9 +20,13 @@
       key                 your private player key (optional if
                           xichecklist_config below is set)
       xichecklist_config  path to Sync-XIchecklist.config.json;
-                          the key is read from there (PlayerKey, or
-                          Characters.<player>.key) so it lives in
-                          one place only
+                          the key is read from there so it lives in
+                          one place only. Multibox: each fight is
+                          stamped with the character who recorded it
+                          and uploaded under THAT character with
+                          Characters.<name>.key; the config player
+                          above is only the fallback for old fights
+                          with no stamp (PlayerKey / key).
 
     The key is never printed and never leaves this PC except in the
     POST to Google. Keep upload_config.json private.
@@ -77,24 +81,44 @@ try {
         exit 1
     }
 
-    $key = [string]$config.key
-    if ([string]::IsNullOrWhiteSpace($key) -and
-        -not [string]::IsNullOrWhiteSpace([string]$config.xichecklist_config)) {
-        $xi = Get-Content -LiteralPath ([string]$config.xichecklist_config) `
-            -Raw -Encoding UTF8 | ConvertFrom-Json
-        $key = [string]$xi.PlayerKey
-        if ($null -ne $xi.Characters) {
+    # Load the XIchecklist config once (keys for every character).
+    $xi = $null
+    if (-not [string]::IsNullOrWhiteSpace([string]$config.xichecklist_config) -and
+        (Test-Path -LiteralPath ([string]$config.xichecklist_config))) {
+        try {
+            $xi = Get-Content -LiteralPath ([string]$config.xichecklist_config) `
+                -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch { $xi = $null }
+    }
+    # Key for one character: Characters.<name>.key first; the
+    # config player may also use PlayerKey / config key. Any other
+    # character with no configured key returns '' so the fight
+    # fails loudly instead of uploading as the wrong person.
+    function Get-KeyFor([string]$who) {
+        if ($null -ne $xi -and $null -ne $xi.Characters) {
             $prop = $xi.Characters.PSObject.Properties |
-                Where-Object { $_.Name -eq $player } | Select-Object -First 1
-            if ($null -ne $prop -and
-                -not [string]::IsNullOrWhiteSpace([string]$prop.Value.key)) {
-                $key = [string]$prop.Value.key
+                Where-Object { $_.Name -eq $who } | Select-Object -First 1
+            if ($null -ne $prop) {
+                if ($prop.Value -is [string] -and
+                    -not [string]::IsNullOrWhiteSpace($prop.Value)) {
+                    return [string]$prop.Value
+                }
+                if (-not [string]::IsNullOrWhiteSpace([string]$prop.Value.key)) {
+                    return [string]$prop.Value.key
+                }
             }
         }
-    }
-    if ([string]::IsNullOrWhiteSpace($key) -or $key -eq 'PASTE-YOUR-KEY-HERE') {
-        Write-Status 'upload not configured: no key in upload_config.json or XIchecklist config'
-        exit 1
+        if ($who -eq $player) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$config.key) -and
+                [string]$config.key -ne 'PASTE-YOUR-KEY-HERE') {
+                return [string]$config.key
+            }
+            if ($null -ne $xi -and
+                -not [string]::IsNullOrWhiteSpace([string]$xi.PlayerKey)) {
+                return [string]$xi.PlayerKey
+            }
+        }
+        return ''
     }
 
     if (-not (Test-Path -LiteralPath $queueDir)) {
@@ -120,13 +144,27 @@ try {
             $failed++; $lastError = "$($file.Name): bad JSON"
             continue
         }
+        # Who recorded this fight? (v1.10.2 stamp; older queued
+        # fights fall back to self_job name, then config player.)
+        $who = [string]$fight.uploader
+        if ([string]::IsNullOrWhiteSpace($who) -and $null -ne $fight.self_job) {
+            $who = [string]$fight.self_job.name
+        }
+        if ([string]::IsNullOrWhiteSpace($who)) { $who = $player }
+        $key = Get-KeyFor $who
+        if ([string]::IsNullOrWhiteSpace($key)) {
+            $failed++
+            $lastError = "$($file.Name): no key configured for $who " +
+                '(add Characters.' + $who + '.key to the XIchecklist config)'
+            continue
+        }
         if ($DryRun) {
-            Write-Host "would upload $($file.Name) ($($fight.target), $($fight.duration)s) as $player"
+            Write-Host "would upload $($file.Name) ($($fight.target), $($fight.duration)s) as $who"
             continue
         }
         $body = @{
             type   = 'battlecoach_fight'
-            player = $player
+            player = $who
             key    = $key
             fight  = $fight
         } | ConvertTo-Json -Depth 12 -Compress

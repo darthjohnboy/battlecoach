@@ -763,13 +763,14 @@ function graph.json(f)
         jesc(sj.sub_job or ''), num(sj.job_level),
         num(sj.sub_job_level))
     return string.format(
-        '{"version":1,"target":%s,"category":%s,"zone":%s,' ..
+        '{"version":1,"uploader":%s,"target":%s,"category":%s,"zone":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
         '"party_buffs":{%s},"party_debuffs":{%s},' ..
         '"boss_hp":[%s],"boss_name":%s,"ws_efficiency":%s,' ..
         '"features":{%s},' ..
         '"phases":[%s],"events":[%s],"self_job":%s,"jobs":{%s}}',
+        jesc(f.uploader or (f.self_job and f.self_job.name) or ''),
         jesc(f.target_name or 'Fight'), jesc(f.category or 'Other'),
         jesc(f.zone or ''), dur, f.start or 0, session,
         num(f.sample_secs or dur), table.concat(party, ','),

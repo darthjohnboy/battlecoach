@@ -1,3 +1,14 @@
+## 1.10.2
+
+- Multibox upload fix: each fight is stamped with the character
+  who recorded it (`uploader`), the queue filename includes that
+  character (same-fight clients no longer overwrite each other),
+  and the helper uploads under that character using their own key
+  from the XIchecklist config (`Characters.<name>.key`). Alt
+  fights no longer land under the main character. A character
+  with no key configured fails loudly in upload status instead of
+  uploading as someone else.
+
 ## 1.10.1
 - Panel updates in near-real time: prerender re-renders at ~10Hz (was every 0.5s), but the panel text object is only touched when the text or visibility actually changed, so hate/HP/DPS/events land within ~0.1s with no redraw cost while nothing changes. Skin frame/picture sync still runs every render tick (key-cached) so dragging stays glued.
 

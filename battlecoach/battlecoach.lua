@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.1
+BattleCoach v1.10.2
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.1'
+_addon.version = '1.10.2'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -1628,6 +1628,12 @@ local function queue_upload(f, force)
     end
     f.features = feature_snapshot()
     capture_jobs(f)
+    -- v1.10.2 multibox: stamp WHO recorded this fight so the
+    -- helper uploads it under that character (own key), not the
+    -- single config player. DS/Pali fights were landing as DJB.
+    if f.self_job and f.self_job.name and f.self_job.name ~= '' then
+        f.uploader = f.self_job.name
+    end
     local dur = math.max(0, (f.ended or os.time()) - (f.start or 0))
     if f.session then f.category, f.important = 'Exemplar', true
     else f.category, f.important = classify_fight(f) end
@@ -1652,8 +1658,12 @@ local function queue_upload(f, force)
         end
     end)
     local target = (f.target_name or 'Fight'):gsub('[^%w]+', '_')
-    local name = string.format('fight_%d_%s.json',
-        f.start or os.time(), target)
+    -- Uploader in the filename: multibox clients recording the
+    -- same fight share this queue folder and would otherwise
+    -- overwrite each other's file (same epoch + target).
+    local who = (f.uploader or 'unknown'):gsub('[^%w]+', '_')
+    local name = string.format('fight_%d_%s_%s.json',
+        f.start or os.time(), who, target)
     local fh = io.open(base .. 'data/upload_queue/' .. name, 'w')
     if not fh then return false, 'could not write upload queue' end
     fh:write(graph_mod.json(f))
