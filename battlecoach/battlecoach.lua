@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.4
+BattleCoach v1.10.5
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -29,7 +29,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.4'
+_addon.version = '1.10.5'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -123,7 +123,9 @@ settings.font_size = math.max(8, math.min(20,
 local box = texts.new('${body}', settings)
 box.body = 'BattleCoach'
 
-local WS_MISS = {[188]=true, [324]=true, [659]=true}
+-- 188/189 are the weapon-skill miss/no-effect messages; 324 is
+-- an ABILITY miss (see JA_MSG below), not a WS miss.
+local WS_MISS = {[188]=true, [189]=true, [659]=true}
 local DEATH_MSG = {[6]=true, [20]=true, [113]=true, [406]=true,
                    [605]=true, [646]=true}
 local WEAR_MSG = {[64]=true, [204]=true, [206]=true, [350]=true,
@@ -613,7 +615,7 @@ local PARSE_MSG = {
     ws_hit = {[185]=true, [197]=true, [187]=true},
     ja_hit = {[110]=true, [317]=true, [522]=true, [802]=true,
               [157]=true, [77]=true},
-    ja_miss = {[158]=true, [324]=true},
+    ja_miss = {[158]=true, [324]=true, [658]=true},
     spell = {[2]=true, [227]=true},
     mb = {[252]=true, [265]=true, [274]=true, [379]=true,
           [747]=true, [748]=true},
@@ -625,6 +627,40 @@ local PARSE_MSG = {
     intimidate = {[106]=true}, absorb = {[373]=true},
     retaliation = {[535]=true, [536]=true},
 }
+-- v1.10.5: damaging job abilities (Jump/High Jump/Spirit Jump/
+-- Soul Jump, Weapon/Shield Bash, Quick Draw, Chi Blast, ...)
+-- arrive as category 3, same as weapon skills, but act.param
+-- is a JOB ABILITY id. Looking it up in weapon_skills /
+-- monster_abilities first misnames them by ID collision:
+-- Jump 66 = Gale Axe, High Jump 67 = Avalanche Axe,
+-- Spirit Jump 260 = Lamb Chop, Soul Jump 293 = Whistle Call
+-- (Darksyn AATT logs, Dec 25 2026). The action message is the
+-- tell: ${ability} messages vs ${weapon_skill} messages
+-- (185/187/188/197...). JA_MSG = ability messages that can
+-- ride a category 3 (or 7 readying) packet.
+local JA_MSG = {}
+for _, m in ipairs({
+    77, 100, 102, 108, 110, 115, 116, 117, 118, 119, 120, 121,
+    122, 123, 125, 126, 127, 129, 131, 133, 134, 136, 137, 138,
+    139, 140, 141, 143, 144, 146, 148, 150, 153, 156, 157, 158,
+    306, 317, 318, 319, 320, 321, 322, 323, 324, 326, 364, 414,
+    417, 420, 421, 422, 424, 425, 426, 427, 435, 437, 439, 441,
+    451, 452, 453, 519, 520, 521, 522, 526, 527, 528, 529, 532,
+    560, 585, 591, 593, 594, 595, 596, 597, 598, 599, 602, 608,
+    644, 645, 646, 657, 658, 663, 664, 667, 668, 670, 671, 672,
+    674, 730, 734, 736, 737, 738, 743, 746, 798, 799, 802, 803,
+    804,
+}) do JA_MSG[m] = true end
+-- True when a category 3/7 packet is a job ability, not a WS.
+local function packet_is_ja(act)
+    if act.category ~= 3 and act.category ~= 7 then return false end
+    for _, t in ipairs(act.targets or {}) do
+        for _, a in ipairs(t.actions or {}) do
+            if JA_MSG[a.message] then return true end
+        end
+    end
+    return false
+end
 local function new_parse()
     local function swing() return {hit=0, miss=0, crit=0,
         damage=0, crit_damage=0, max=0} end
@@ -778,7 +814,13 @@ local function parse_action(act, t, a, name, actor_friendly,
                     sw.miss = sw.miss + 1
                 end
             elseif act.category == 3 then
-                if PARSE_MSG.ws_hit[msg] then
+                -- Damaging JAs share category 3 (v1.10.5):
+                -- ability messages tally as JA, not WS.
+                if PARSE_MSG.ja_hit[msg] then
+                    parse_ability(pr.ja, name, dmg, false)
+                elseif PARSE_MSG.ja_miss[msg] then
+                    parse_ability(pr.ja, name, 0, true)
+                elseif PARSE_MSG.ws_hit[msg] then
                     parse_ability(pr.ws, name, dmg, false)
                 elseif WS_MISS[msg] then
                     parse_ability(pr.ws, name, 0, true)
@@ -1989,6 +2031,14 @@ local function action_name(act)
     local id = action_id(act)
     local name
     if act.category == 3 or act.category == 7 then
+        if packet_is_ja(act) then
+            -- Damaging JA in WS clothing: param is a job
+            -- ability id (Jump 66, not Gale Axe).
+            name = entry_name(res_lookup(res.job_abilities, id))
+                or entry_name(res_lookup(res.weapon_skills, id))
+                or entry_name(res_lookup(res.monster_abilities, id))
+            return name or ('JA ' .. tostring(id))
+        end
         name = entry_name(res_lookup(res.weapon_skills, id))
             or entry_name(res_lookup(res.monster_abilities, id))
             or entry_name(res_lookup(res.job_abilities, id))
@@ -2035,6 +2085,7 @@ windower.register_event('action', function(act)
     local ids = friendly_ids()
     local actor_friendly = is_friendly(act.actor_id, ids)
     local name = action_name(act)
+    local act_is_ja = packet_is_ja(act)
     local function any_target_friendly()
         for _, t in ipairs(act.targets) do
             if is_friendly(t.id, ids) then return true end
@@ -2172,7 +2223,8 @@ windower.register_event('action', function(act)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
                and F.active then
-                graph_event('ws', mob_name(act.actor_id), name, dmg)
+                graph_event(act_is_ja and 'ja' or 'ws',
+                    mob_name(act.actor_id), name, dmg)
             end
             if act.category == 4 and actor_friendly and F.active then
                 local ln3 = name:lower()
@@ -2233,7 +2285,8 @@ windower.register_event('action', function(act)
                         'Melee' or 'Ranged', dmg)
                 end
 
-            elseif actor_is_me and act.category == 3 then
+            elseif actor_is_me and act.category == 3
+                    and not act_is_ja then
                 touch_combat(t.id)
                 local miss = WS_MISS[a.message] and true or false
                 if ws_packet_row then
@@ -2335,12 +2388,21 @@ windower.register_event('action', function(act)
                 end
 
             elseif actor_is_me and (act.category == 6
-                    or act.category == 14 or act.category == 15) then
+                    or act.category == 14 or act.category == 15
+                    or (act.category == 3 and act_is_ja)) then
+                -- Damaging JAs (jumps etc.) land here, not in
+                -- WS efficiency: no TP spent, no WS row.
+                if is_enemy(t.id) then touch_combat(t.id) end
                 local lname = name:lower()
                 if lname:find('stun') or lname:find('weapon bash')
                    or lname:find('shield bash')
                    or lname:find('flat blade') then
                     F.stuns = F.stuns + 1
+                end
+                if dmg > 0 and is_enemy(t.id)
+                   and PARSE_MSG.ja_hit[a.message] then
+                    F.dealt = F.dealt + dmg
+                    add_to(F.by_dealt, name, dmg)
                 end
                 if F.active then log_event('JA ' .. name) end
 

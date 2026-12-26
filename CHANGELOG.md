@@ -1,3 +1,19 @@
+## 1.10.5
+
+- Damaging job abilities no longer file as weapon skills.
+  Jump/High Jump/Spirit Jump/Soul Jump (and Weapon/Shield Bash,
+  Quick Draw, Chi Blast, etc.) arrive as category 3 like a WS,
+  but the packet param is a job ability id - looking it up in
+  weapon_skills/monster_abilities first misnamed them by ID
+  collision (Jump 66 = Gale Axe, High Jump 67 = Avalanche Axe,
+  Spirit Jump 260 = Lamb Chop, Soul Jump 293 = Whistle Call in
+  the Darksyn AATT logs). Category 3 packets are now classified
+  by action message (ability vs weapon-skill messages): jumps
+  show under their real names as JA timeline events, tally in
+  Parse JA (they were missing there), and no longer pollute WS
+  efficiency with TP they never spent. Already-uploaded fights
+  keep the false WS rows - delete/re-upload to correct them.
+
 ## 1.10.4
 
 - Category fix: Ark Angel TT (and the other Ark Angels / Divine
