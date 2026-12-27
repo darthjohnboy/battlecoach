@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.12.1
+
+- Cloud of Darkness (HTMB, Reisenjima Sanctorium) was labelled
+  Master Trials because that arena is also Heroines' Combat II's.
+  HTMB bosses that appear in no Master Trial (Cloud of Darkness,
+  Shinryu, Lady Lilith, Cait Sith, Fenrir, Diabolos, Tenzen,
+  Shantotto, Maat, Avesta, Promathia, avatar Primes) now outrank
+  the arena-zone rule; shared bosses (Ark Angels, Alexander,
+  Odin, Bahamut, Shadow Lord, Omega/Ultima) still follow the
+  Master Trial combo + zone rules, so true Master Trials are
+  unchanged.
+
 ## 1.12.0
 
 - Upload helper self-update: `Upload-BattleCoach.ps1` checks

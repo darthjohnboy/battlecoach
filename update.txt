@@ -1,4 +1,4 @@
-version 1.12.0
+version 1.12.1
 battlecoach/battlecoach.lua battlecoach.lua
 battlecoach/aoe.lua aoe.lua
 battlecoach/graph.lua graph.lua

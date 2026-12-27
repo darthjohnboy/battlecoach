@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.0
+BattleCoach v1.12.1
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.0'
+_addon.version = '1.12.1'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -1647,7 +1647,8 @@ local BOSSES = {
   'cait sith','fenrir','diabolos','bahamut','omega','ultima',
   'tenzen','shantotto','maat','avesta','lady lilith','promathia',
   'ifrit prime','shiva prime','garuda prime','titan prime',
-  'ramuh prime','leviathan prime','high tier'},
+  'ramuh prime','leviathan prime','cloud of darkness','shinryu',
+  'high tier'},
  -- Only names unique to Master Trials; shared bosses are caught
  -- by the combo rules in is_master_trial below.
  ['Master Trials'] = {'brunhilde','gerhilde','grimgerde',
@@ -1655,6 +1656,19 @@ local BOSSES = {
   'waltraute','tzee xicu','bloodcrown brradhod',
   'za\'dha adamantking'},
 }
+-- HTMB bosses that appear in NO Master Trial. Their arena can
+-- still be a Master Trial zone (Cloud of Darkness HTMB is in
+-- Reisenjima Sanctorium, Heroines' Combat II's arena; Lady
+-- Lilith HTMB is in Walk of Echoes, an Odyssey zone), so these
+-- names outrank the zone rule below. Shared bosses (Ark Angels,
+-- Alexander, Odin, Bahamut, Shadow Lord, Kam'lanaut/Eald'narche,
+-- Omega/Ultima) are deliberately NOT here: combo + zone rules
+-- decide those.
+local HTBF_UNIQUE = {'cloud of darkness','shinryu','lady lilith',
+ 'lilith ascendant','cait sith','fenrir','diabolos','tenzen',
+ 'shantotto','maat','avesta','promathia','ifrit prime',
+ 'shiva prime','garuda prime','titan prime','ramuh prime',
+ 'leviathan prime'}
 -- Arena zones, most specific first (Ra'Kaznar Inner Court is the
 -- Oathsworn Blade Master Trial, not Sortie; Reisenjima Sanctorium
 -- is Heroines' Combat II, not Omen/Geas Fete).
@@ -1798,6 +1812,11 @@ local function classify_fight(f)
     local zone = (f.zone or ''):lower()
     if is_master_trial(names, zone) then
         return 'Master Trials', true
+    end
+    -- Unique HTMB boss beats arena zone (Cloud of Darkness in
+    -- Reisenjima Sanctorium is High Tier BF, not Heroines' MT).
+    if has_any_boss(names, HTBF_UNIQUE) then
+        return 'High Tier BF', true
     end
     for _, n in ipairs(names) do
         if n:sub(1, 6) == 'locus ' or n:sub(1, 5) == 'apex ' then

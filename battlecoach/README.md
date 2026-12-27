@@ -236,7 +236,7 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.0. Author: Bruno.
+Version 1.12.1. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
