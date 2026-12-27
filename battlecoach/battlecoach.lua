@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.2
+BattleCoach v1.12.3
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
