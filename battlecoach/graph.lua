@@ -75,13 +75,25 @@ local function rows_for(f, metric, dur)
     return rows, total
 end
 
+local function bucket_at(b, sec, dur)
+    local v = (b and b[sec]) or 0
+    if sec == dur - 1 and b then
+        for k, amt in pairs(b) do
+            if type(k) == 'number' and k >= dur then
+                v = v + amt
+            end
+        end
+    end
+    return v
+end
 local function series_json(rows, dur, metric)
     local out = {}
     -- Total line first (FFLogs default)
     local tot = {}
     for s = 0, dur - 1 do
         local v = 0
-        for _, r in ipairs(rows) do v = v + (r.buckets[s] or 0) end
+        for _, r in ipairs(rows) do
+            v = v + bucket_at(r.buckets, s, dur) end
         tot[#tot + 1] = num(v)
     end
     out[#out + 1] = string.format(
@@ -89,7 +101,8 @@ local function series_json(rows, dur, metric)
         table.concat(tot, ','))
     for _, r in ipairs(rows) do
         local d = {}
-        for s = 0, dur - 1 do d[#d + 1] = num(r.buckets[s] or 0) end
+        for s = 0, dur - 1 do
+            d[#d + 1] = num(bucket_at(r.buckets, s, dur)) end
         out[#out + 1] = string.format(
             '{"name":%s,"color":%s,"data":[%s]}',
             jesc(r.name), jesc(r.color), table.concat(d, ','))
@@ -190,7 +203,7 @@ function graph.html(f)
     end
     dh[#dh + 1] = '</tbody></table>'
 
-    -- Buffs tab (your buffs; party buffs are not observable)
+    -- Buffs tab (self + party buffs from the 0x076 cache)
     local bh = {'<p class="note">Buff uptime by player ' ..
         '(trust buffs may not be reported).</p>'}
     local groups = {}
@@ -210,7 +223,8 @@ function graph.html(f)
         '</tr></thead><tbody>'
     local brows = {}
     for name, secs in pairs(g.tbl or {}) do
-        brows[#brows + 1] = {name = name, secs = secs}
+        brows[#brows + 1] = {name = name, secs = math.min(secs,
+            f.sample_secs or dur)}
     end
     table.sort(brows, function(a, b) return a.secs > b.secs end)
     for _, b in ipairs(brows) do
@@ -242,7 +256,8 @@ function graph.html(f)
                 '<th class="amt">Uptime</th></tr></thead><tbody>'
             local rows = {}
             for name, secs in pairs(g.tbl or {}) do
-                rows[#rows + 1] = {name = name, secs = secs}
+                rows[#rows + 1] = {name = name,
+                    secs = math.min(secs, f.sample_secs or dur)}
             end
             table.sort(rows, function(a, b) return a.secs > b.secs end)
             for _, b in ipairs(rows) do
@@ -650,7 +665,8 @@ function graph.json(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local function buckets(b)
         local d = {}
-        for sec = 0, dur - 1 do d[#d + 1] = num(b and b[sec] or 0) end
+        for sec = 0, dur - 1 do
+            d[#d + 1] = num(bucket_at(b, sec, dur)) end
         return '[' .. table.concat(d, ',') .. ']'
     end
     local party = {}
@@ -681,15 +697,18 @@ function graph.json(f)
             jesc(d.at), jesc(d.name), jesc(d.cause),
             table.concat(recap, ','))
     end
+    local buff_cap = f.sample_secs or dur
     local buffs = {}
     for name, secs in pairs(f.buff_secs or {}) do
-        buffs[#buffs + 1] = jesc(name) .. ':' .. num(secs)
+        buffs[#buffs + 1] = jesc(name) .. ':' ..
+            num(math.min(secs, buff_cap))
     end
     local party_buffs = {}
     for who, tbl in pairs(f.party_buffs or {}) do
         local inner = {}
         for name, secs in pairs(tbl) do
-            inner[#inner + 1] = jesc(name) .. ':' .. num(secs)
+            inner[#inner + 1] = jesc(name) .. ':' ..
+                num(math.min(secs, buff_cap))
         end
         if #inner > 0 then
             party_buffs[#party_buffs + 1] = jesc(who) ..
@@ -701,7 +720,8 @@ function graph.json(f)
         for who, tbl in pairs(src or {}) do
             local inner = {}
             for name, secs in pairs(tbl or {}) do
-                inner[#inner + 1] = jesc(name) .. ':' .. num(secs)
+                inner[#inner + 1] = jesc(name) .. ':' ..
+                    num(math.min(secs, buff_cap))
             end
             if #inner > 0 then
                 out[#out + 1] = jesc(who) .. ':{' ..

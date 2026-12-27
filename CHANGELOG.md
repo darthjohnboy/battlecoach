@@ -1,3 +1,47 @@
+## 1.11.0
+
+Beta-hardening release: the P0 fixes from the pre-beta audit.
+
+- Party buff/debuff uptime now populates for party members, not
+  just you: the addon reads the party buff packet (0x076) into a
+  per-member buff cache. Buff uptime is deduped and clamped, so
+  no more >100% or double-counted buffs.
+- Add/spike coaching no longer double-fires or credits the
+  wrong person: duplicate add/spike events are deduped, calls
+  only fire when you're actually involved in the fight, and
+  pet damage/events credit the pet's owner.
+- Fight duration is stamped correctly on the report/upload, so
+  DPS math uses the real fight length.
+- Coach calls are party-wide and job-aware: dispel/silence/
+  stun/Addle advice is gated to jobs that can actually do it,
+  and tank wording only goes to the tank.
+- Fresh installs start safer: the AoE ring and auto-upload are
+  off by default (existing settings are kept). If auto-upload
+  is on but `data/upload_config.json` is missing or still has
+  placeholder player/url/key, the addon says so in game once
+  per load with the exact fix instead of silently queueing
+  fights that can never send.
+- Receiver (needs John's Apps Script redeploy): uploads are
+  validated strictly - malformed fights are rejected, not
+  silently coerced; 30 accepted uploads per player per day;
+  repeated bad-key attempts lock that player out for a while;
+  retention keeps the newest 200 fights total and at most 50
+  per player, so one uploader can't push everyone else out.
+- Deleting a log now needs a separate admin delete key
+  (`DELETE_KEY_<player>`, different from the upload key), so a
+  leaked upload key can't delete logs. The site's delete prompt
+  says which key it wants.
+- Site: all uploaded-fight text is escaped/coerced before it
+  renders (no script injection via crafted fight data);
+  Rankings are grouped by target + category with % of best,
+  Other/Exemplar stay off the DPS board, and the same fight
+  uploaded from two clients (multibox) is deduped. Join Beta
+  tab now walks through key -> install -> config -> load ->
+  check the site in 5 steps.
+- README onboarding at the top (download, install, key,
+  config, defaults) and UPLOAD_SETUP split into the beta-user
+  path vs John's receiver surgery.
+
 ## 1.10.8
 
 - WS tab no longer empty on the other client's upload: every

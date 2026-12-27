@@ -7,6 +7,53 @@ Your fight, logged. Your mistakes, itemized.
 BattleCoach watches a fight as it happens and tells you what to
 change next pull — based only on what it actually saw.
 
+## Get started (closed beta)
+
+Viewing fights is public; uploading is invite-only while we
+shake out bugs. Site:
+<https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>
+— the Join Beta tab there walks through the same steps.
+
+1. **Ask John (Darthjohnboy) for an upload key** — in game,
+   Discord or FFXIAH, with your character name and server.
+   Keys are issued manually; there is no self-serve signup.
+   Your upload key only authorizes uploads as your character;
+   it cannot delete logs. Never share it or post it anywhere.
+2. **Download** BattleCoach from GitHub:
+   <https://github.com/darthjohnboy/battlecoach>
+   (Code -> Download ZIP, or the beta zip John hands you).
+3. **Install:** put the `battlecoach` folder in
+   `Windower/addons/`, so the Lua files sit directly in
+   `Windower/addons/battlecoach/` — not nested in a second
+   `battlecoach/battlecoach/` folder. After this first install
+   the addon auto-updates itself from GitHub (Lua only; your
+   settings, config and fight data are never touched).
+4. **Config:** copy `upload_config.example.json` (in the
+   `battlecoach` folder) to `data/upload_config.json` inside
+   that same folder, then edit it: set `player` to your exact
+   character name, `key` to the upload key John issued you,
+   and `url` to the receiver URL John gives you with the key
+   (the Join Beta tab's config-template download has it
+   pre-filled). Keep that file private — never commit or
+   share it. Without a key/config the addon still works
+   locally; it just can't upload.
+5. **Load it in game:** `//lua load battlecoach`
+   Then turn auto-upload on once with
+   `//coach upload auto on` if you want boss/arena fights
+   (45s+) and Exemplar sessions to upload themselves;
+   `//coach upload` forces any single fight up.
+6. **Check the site** after a fight: open Rankings, hit
+   Refresh, search your character or the target.
+
+Fresh-install defaults: panel, live alerts and the post-fight
+report start **on**; the AoE ring and auto-upload start
+**off** (the ring is approximate, and uploading needs your
+key configured first). Existing installs keep whatever
+settings they already had — defaults only apply to a fresh
+config. Toggle any of it in game (`//coach aoe`,
+`//coach upload auto on|off`, `//coach live on|off`) and the
+choice is saved.
+
 ## What it tracks
 
 - Damage dealt and taken, by source, with the biggest hit you ate
@@ -174,14 +221,20 @@ Panel size: `//coach font 14` (8-20, saved; panel resizes).
 
 ## Install
 
-Copy the `battlecoach` folder into `Windower/addons/`, then
-`//lua load battlecoach`.
+See **Get started (closed beta)** at the top: download from
+<https://github.com/darthjohnboy/battlecoach>, copy the
+`battlecoach` folder into `Windower/addons/` (files directly
+in `Windower/addons/battlecoach/`, no nested folder), set up
+`data/upload_config.json` from `upload_config.example.json`,
+then `//lua load battlecoach`.
 
-Version 1.10.8. Author: Bruno.
+Version 1.11.0. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
-Important fights upload themselves to the checklist compare charts
+With auto-upload turned on (`//coach upload auto on`; it is
+off on a fresh install until your key is configured), important
+fights upload themselves to the checklist compare charts
 page when they end, so Aminon kills are just there to graph and
 compare - no file hunting. Auto-upload covers named bosses
 (Sortie, Odyssey, Dynamis Divergence, Geas Fete, Limbus)

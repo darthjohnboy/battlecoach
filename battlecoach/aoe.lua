@@ -112,7 +112,9 @@ function aoe.init(deps)
     if ok_i then images_lib = imgs end
     local ok_t, txts = pcall(require, 'texts')
     if ok_t then texts_lib = txts end
-    if settings.aoe == nil then settings.aoe = true end
+    -- Fresh installs start with the ring OFF (approximate
+    -- projection); saved settings keep the user's choice.
+    if settings.aoe == nil then settings.aoe = false end
     -- v1.3.3 recalibration (7.4y/13.3y Home Point screenshots):
     -- center sat right/below the Home Point and the ring read too
     -- large. Wider FOV + further/higher camera shrinks the ring,

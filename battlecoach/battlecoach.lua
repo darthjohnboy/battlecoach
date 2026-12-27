@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.10.8
+BattleCoach v1.11.0
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -15,7 +15,7 @@ Commands:
   //coach aoe [on|off|demo|ring N|cone N|clear|cal ...]
   //coach graph [export|open]  FFLogs-style party DPS HTML
   //coach upload [now]  upload last fight to checklist charts
-  //coach upload auto on|off  auto-upload at fight end (45s+)
+  //coach upload auto on|off  auto-upload at fight end (default off; needs upload_config.json)
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
   //coach category <name|auto|list>  tag category (auto = detect)
@@ -30,7 +30,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.10.8'
+_addon.version = '1.11.0'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -41,10 +41,14 @@ if not _has_images then images = nil end
 local _has_packets, packets = pcall(require, 'packets')
 if not _has_packets then packets = nil end
 
+-- Fresh-install defaults only: config.load merges these under any
+-- saved settings, so existing users keep their choices. AoE ring
+-- and auto-upload start off (ring is approximate; upload needs a
+-- key configured first); live alerts + auto report start on.
 local defaults = {
     visible = true,
     auto_report = true,
-    upload_auto = true,
+    upload_auto = false,
     upload_min_secs = 45,
     prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
@@ -54,7 +58,7 @@ local defaults = {
     features = {bosshp = true, mechanics = true, bestkill = true,
                 partyuptime = true, wseff = true,
                 deathrecap = true, parse = true},
-    aoe = true,
+    aoe = false,
     aoe_cal = {fov = 95, pitch = 32, cam = 7.5, rot = 5, ver = 3},
     pos = {x = 420, y = 120},
     font_ver = 2,
@@ -186,7 +190,8 @@ local tp_cache, tp_cache_at = 0, 0
 local function new_fight(now)
     return {
         active = false, start = now or os.time(), ended = nil,
-        last_combat = 0, target_name = nil, target_id = nil,
+        last_combat = 0, last_action = 0,
+        target_name = nil, target_id = nil,
         events = {}, dealt = 0, taken = 0, healed = 0,
         melee_hit = 0, melee_miss = 0, ranged_hit = 0,
         ranged_miss = 0, ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0,
@@ -269,6 +274,56 @@ end
 -- member update) / 0x0DF (char update, job change/zone-in) packets.
 -- Cache by member id + name; same-zone members only (FFXI limit).
 local party_jobs = {} -- [id] = {job,sub_job,job_level,sub_job_level,name}
+-- Party buff cache from incoming 0x076. get_party() members do NOT
+-- carry a buffs field (that was the empty party_buffs bug); the
+-- client sends 0x076 whenever a party member gains/loses a buff.
+-- Layout (verified against Windower-community 0x076 parsers):
+-- 244 bytes = 4-byte header + 5 records x 48 bytes, one per OTHER
+-- party member (self rides 0x037/get_player().buffs; alliance
+-- members are not in this packet). Record: +0 u32 member id (LE),
+-- +4 u16 index, +6 u16 pad, +8..15 packed high 2 bits of the 32
+-- buff ids (4 buffs per byte, low pair first), +16..47 low byte
+-- of each buff id. buff_id = low + 256 * high2; 255 = empty slot.
+-- Trusts appear only if the client includes them as party members.
+local party_buff_cache = {} -- [member_id] = {buffs={ids}, at=}
+local current_buffs = {} -- [member_id|name] = {buff_name=true}
+local function parse_party_buff_packet(data)
+    if type(data) ~= 'string' or #data < 4 then return end
+    local cache = {}
+    for k = 0, 4 do
+        local base = 4 + k * 48 -- 0-based record start
+        if #data < base + 48 then break end
+        local id = data:byte(base + 1)
+            + data:byte(base + 2) * 256
+            + data:byte(base + 3) * 65536
+            + data:byte(base + 4) * 16777216
+        if id ~= 0 then
+            local buffs, set = {}, {}
+            for i = 1, 32 do
+                local low = data:byte(base + 16 + i)
+                local hb = data:byte(base + 9
+                    + math.floor((i - 1) / 4))
+                local high = math.floor(hb
+                    / 4 ^ ((i - 1) % 4)) % 4
+                local bid = low + 256 * high
+                if bid ~= 0 and bid ~= 255 then
+                    buffs[#buffs + 1] = bid
+                    set[buff_name(bid)] = true
+                end
+            end
+            cache[id] = {buffs = buffs, at = os.time()}
+            current_buffs[id] = set
+        end
+    end
+    -- Snapshot semantics: members absent from the packet left the
+    -- party (or lost all slots); drop their cached buffs.
+    for key in pairs(current_buffs) do
+        if type(key) == 'number' and not cache[key] then
+            current_buffs[key] = nil
+        end
+    end
+    party_buff_cache = cache
+end
 local party_jobs_by_name = {}
 local function job_code(v)
     if v == nil then return '' end
@@ -309,6 +364,36 @@ local function job_label(info)
     end
     return s
 end
+-- Coach role gating: only call SILENCE?/STUN? when YOUR main/sub
+-- can actually do it (party members may still cover it - the
+-- post-fight count is party-wide). Approximate spell/JA access:
+-- Silence/Addle casters vs stun spells/JAs/pet stuns. Unknown job
+-- (packet not seen yet) allows the alert rather than hiding it.
+local SILENCE_JOBS = {RDM=true, WHM=true, SCH=true, BLU=true}
+local STUN_JOBS = {DRK=true, BLM=true, WAR=true, PLD=true,
+    BLU=true, DNC=true, MNK=true, SMN=true, BST=true, PUP=true}
+local TANK_JOBS = {PLD=true, RUN=true, NIN=true, WAR=true,
+    MNK=true}
+local function self_can(jobs)
+    local info = self_job_info()
+    if not info or not info.job or info.job == '' then
+        return true -- unknown: do not hide the alert
+    end
+    return jobs[info.job] or jobs[info.sub_job] or false
+end
+-- Tanking = tank job, or hate has sat on you sustained (de facto
+-- tank). Coach wording softens instead of "dump hate".
+local function is_tanking(f, dur)
+    local info = (f and f.self_job) or self_job_info()
+    if info and TANK_JOBS[info.job] then return true end
+    local on_me = (f and f.hate_on_me_secs) or 0
+    if on_me >= 30 and dur and dur > 0
+       and on_me >= dur * 0.4 then
+        return true
+    end
+    return on_me >= 60
+end
+
 -- Refresh jobs map (name -> info) + self_job on a fight/session
 -- table, and stamp job fields onto its party buckets.
 local function capture_jobs(store)
@@ -360,25 +445,28 @@ local function capture_jobs(store)
         end
     end
 end
-if packets and packets.parse then
-    windower.register_event('incoming chunk', function(id, data)
-        if id ~= 0x0DD and id ~= 0x0DF then return end
-        local ok, packet = pcall(packets.parse, 'incoming', data)
-        if not ok or not packet then return end
-        local mid = packet['ID']
-        local info = job_info_from({
-            main_job_id = packet['Main job'],
-            main_job_level = packet['Main job level'],
-            sub_job_id = packet['Sub job'],
-            sub_job_level = packet['Sub job level']})
-        if not info or (info.job_level or 0) <= 0 then return end
-        info.name = packet['Name']
-        if mid and mid > 0 then party_jobs[mid] = info end
-        if info.name then party_jobs_by_name[info.name] = info end
-        if F and F.active then capture_jobs(F) end
-        if EP then capture_jobs(EP) end
-    end)
-end
+windower.register_event('incoming chunk', function(id, data)
+    if id == 0x076 then
+        parse_party_buff_packet(data)
+        return
+    end
+    if id ~= 0x0DD and id ~= 0x0DF then return end
+    if not packets or not packets.parse then return end
+    local ok, packet = pcall(packets.parse, 'incoming', data)
+    if not ok or not packet then return end
+    local mid = packet['ID']
+    local info = job_info_from({
+        main_job_id = packet['Main job'],
+        main_job_level = packet['Main job level'],
+        sub_job_id = packet['Sub job'],
+        sub_job_level = packet['Sub job level']})
+    if not info or (info.job_level or 0) <= 0 then return end
+    info.name = packet['Name']
+    if mid and mid > 0 then party_jobs[mid] = info end
+    if info.name then party_jobs_by_name[info.name] = info end
+    if F and F.active then capture_jobs(F) end
+    if EP then capture_jobs(EP) end
+end)
 
 local function is_party_member(id)
     local ok, party = pcall(windower.ffxi.get_party)
@@ -515,6 +603,26 @@ local function mob_involved(id, ids)
         if holder and is_friendly(holder.id, ids) then return true end
     end
     return false
+end
+
+-- Credit gate for every damage/parse/coach path. mob_involved is
+-- the strong form (claimed by friendly / engaged / tracked /
+-- targeting a friendly). Beyond that: a mob claimed by an outsider
+-- is someone else's fight - never credit it, even if a party member
+-- helps or its AoE splashes us. An unclaimed mob hitting a friendly
+-- is aggro/an add (involved). An unclaimed mob a friendly hits
+-- while NO fight is active is a pull (starts the fight); during an
+-- active fight an untracked unclaimed mob is a separate fight and
+-- must not merge into this one just because F.active is true.
+local function credit_involved(enemy_id, ids, enemy_attacking)
+    if not enemy_id or not is_enemy(enemy_id) then return false end
+    if mob_involved(enemy_id, ids) then return true end
+    local mob = get_mob(enemy_id)
+    if mob and mob.claim_id and mob.claim_id ~= 0 then
+        return false -- claimed by an outsider
+    end
+    if enemy_attacking then return true end
+    return not F.active
 end
 
 -- v1.3 AoE visual tracker module (aoe.lua beside this file).
@@ -767,9 +875,9 @@ local function parse_ability(bucket, name, dmg, miss)
         if dmg > a.max then a.max = dmg end
     end
 end
--- Current buff names per player, refreshed by the 1s sampler;
--- drives the Retaliation denominator (incoming while buff up).
-local current_buffs = {}
+-- Buff-up check for the Retaliation denominator (incoming while
+-- buff up). Self from get_player().buffs; non-self from the 0x076
+-- cache (live at packet time, not just at the 1s sample).
 local function buff_up(id, name)
     local me = windower.ffxi.get_player()
     if me and id == me.id and me.buffs then
@@ -778,7 +886,14 @@ local function buff_up(id, name)
         end
         return false
     end
-    local set = current_buffs[mob_name(id)]
+    local entry = party_buff_cache[id]
+    if entry then
+        for _, bid in ipairs(entry.buffs) do
+            if buff_name(bid) == name then return true end
+        end
+        return false
+    end
+    local set = current_buffs[id] or current_buffs[mob_name(id)]
     return set and set[name] and true or false
 end
 -- One action packet target group: multi-attack rounds per hand
@@ -811,9 +926,16 @@ local function parse_multi(actor_id, actions)
 end
 -- Classify one action (actor friendly -> enemy, or enemy ->
 -- friendly for defense/spike). name = resolved action name.
+-- credit = {involved, sc_dup, sc_credit_id, add_dup,
+-- add_credit_id, spike_dup, spike_credit_id} from the handler's
+-- involvement/dedupe/pet-owner pass. No involvement, no Parse row
+-- (bystanders and other people's mobs create nothing).
 local function parse_action(act, t, a, name, actor_friendly,
-                            actor_npc, ids, sc_dup, sc_credit_id)
+                            actor_npc, ids, credit)
     if not feature_on('parse') then return end
+    credit = credit or {}
+    if not credit.involved then return end
+    local sc_dup, sc_credit_id = credit.sc_dup, credit.sc_credit_id
     local dmg = a.param or 0
     local msg = a.message
     if actor_friendly and is_enemy(t.id) then
@@ -911,7 +1033,11 @@ local function parse_action(act, t, a, name, actor_friendly,
                         end
                     end
                 elseif PARSE_MSG.add_effect[
-                        a.add_effect_message] then
+                        a.add_effect_message]
+                       and not credit.add_dup
+                       and (not credit.add_credit_id
+                            or credit.add_credit_id
+                               == act.actor_id) then
                     pr.add_effect.tally =
                         pr.add_effect.tally + 1
                     pr.add_effect.damage =
@@ -934,6 +1060,23 @@ local function parse_action(act, t, a, name, actor_friendly,
                         + a.add_effect_param
                     if a.add_effect_param > pr.skillchain.max then
                         pr.skillchain.max = a.add_effect_param
+                    end
+                end
+            end
+        end
+        if a.has_add_effect and not credit.add_dup
+           and PARSE_MSG.add_effect[a.add_effect_message]
+           and (a.add_effect_param or 0) > 0
+           and credit.add_credit_id
+           and credit.add_credit_id ~= act.actor_id then
+            local centries = parse_entries(credit.add_credit_id)
+            if centries then
+                for _, pr in ipairs(centries) do
+                    pr.add_effect.tally = pr.add_effect.tally + 1
+                    pr.add_effect.damage = pr.add_effect.damage
+                        + a.add_effect_param
+                    if a.add_effect_param > pr.add_effect.max then
+                        pr.add_effect.max = a.add_effect_param
                     end
                 end
             end
@@ -967,13 +1110,16 @@ local function parse_action(act, t, a, name, actor_friendly,
                         d.retaliation_denom + 1
                 end
             end
-            if a.has_spike_effect
+            if a.has_spike_effect and not credit.spike_dup
                and (a.spike_effect_param or 0) > 0 then
-                pr.spike.tally = pr.spike.tally + 1
-                pr.spike.damage = pr.spike.damage
-                    + a.spike_effect_param
-                if a.spike_effect_param > pr.spike.max then
-                    pr.spike.max = a.spike_effect_param
+                if not credit.spike_credit_id
+                   or credit.spike_credit_id == t.id then
+                    pr.spike.tally = pr.spike.tally + 1
+                    pr.spike.damage = pr.spike.damage
+                        + a.spike_effect_param
+                    if a.spike_effect_param > pr.spike.max then
+                        pr.spike.max = a.spike_effect_param
+                    end
                 end
                 if PARSE_MSG.retaliation[
                         a.spike_effect_message] then
@@ -982,6 +1128,24 @@ local function parse_action(act, t, a, name, actor_friendly,
                     pr.defense.retaliation_damage =
                         pr.defense.retaliation_damage
                         + a.spike_effect_param
+                end
+            end
+        end
+        -- Pet spike/counter damage credits the owner (like SC);
+        -- the defense/retaliation tally stays on the pet.
+        if a.has_spike_effect and not credit.spike_dup
+           and (a.spike_effect_param or 0) > 0
+           and credit.spike_credit_id
+           and credit.spike_credit_id ~= t.id then
+            local centries = parse_entries(credit.spike_credit_id)
+            if centries then
+                for _, pr in ipairs(centries) do
+                    pr.spike.tally = pr.spike.tally + 1
+                    pr.spike.damage = pr.spike.damage
+                        + a.spike_effect_param
+                    if a.spike_effect_param > pr.spike.max then
+                        pr.spike.max = a.spike_effect_param
+                    end
                 end
             end
         end
@@ -1461,6 +1625,7 @@ local function start_fight(target_id)
     settings.auto_report = keep_auto
     F.active = true
     F.last_combat = os.time()
+    F.last_action = os.time()
     F.target_id = target_id
     F.target_name = target_id and mob_name(target_id) or nil
     F.zone_id, F.zone = current_zone()
@@ -1480,6 +1645,7 @@ end
 local function touch_combat(target_id)
     if not F.active then start_fight(target_id) end
     F.last_combat = os.time()
+    F.last_action = os.time()
     if target_id and is_npc(target_id) then
         ep_track(target_id)
         F.mobs[target_id] = true
@@ -1528,21 +1694,30 @@ local function recommendations(f)
             end
         end
     end
+    local tanking = is_tanking(f, dur)
     if max_hp > 0 and f.max_hit_taken >= max_hp * 0.25 then
-        recs[#recs + 1] = string.format(
-            'Biggest hit taken %d (%s) = %.0f%% of your HP. ' ..
-            'DT / hybrid set for that move, or stun it.',
+        recs[#recs + 1] = string.format(tanking
+            and 'Biggest hit taken %d (%s) = %.0f%% of your HP ' ..
+                'while tanking. DT / hybrid set for that move ' ..
+                'is expected; check healer coverage.'
+            or 'Biggest hit taken %d (%s) = %.0f%% of your HP. ' ..
+                'DT / hybrid set for that move, or stun it.',
             f.max_hit_taken, f.max_hit_name or '?',
             pct(f.max_hit_taken, max_hp))
     elseif f.taken / dur >= 150 and dur >= 30 then
-        recs[#recs + 1] = string.format(
-            'Damage taken %.0f/sec sustained. Hybrid/DT set ' ..
-            'will beat a glass TP set here.', f.taken / dur)
+        recs[#recs + 1] = string.format(tanking
+            and 'Damage taken %.0f/sec sustained while tanking. ' ..
+                'Stay in hybrid/DT; that intake is the job.'
+            or 'Damage taken %.0f/sec sustained. Hybrid/DT set ' ..
+                'will beat a glass TP set here.', f.taken / dur)
     end
     if f.low_hp_secs >= 10 then
-        recs[#recs + 1] = string.format(
-            'Spent %ds under 30%% HP (low %d%%). Earlier DT swap ' ..
-            'or a dedicated healer/trust.', f.low_hp_secs, f.min_hpp)
+        recs[#recs + 1] = string.format(tanking
+            and 'Spent %ds under 30%% HP (low %d%%) while ' ..
+                'tanking. DT set + healer/trust coverage check.'
+            or 'Spent %ds under 30%% HP (low %d%%). Earlier DT ' ..
+                'swap or a dedicated healer/trust.',
+            f.low_hp_secs, f.min_hpp)
     end
 
     local spell_total, spell_dmg = 0, 0
@@ -1552,8 +1727,9 @@ local function recommendations(f)
     end
     if spell_total >= 3 and f.silences == 0 then
         recs[#recs + 1] = string.format(
-            'Enemy cast %d spells (%d dmg) and was never silenced. ' ..
-            'Silence / Addle / stun the casts, or bring MDB/MEVA.',
+            'Enemy cast %d spells (%d dmg) and nobody in the ' ..
+            'party silenced/Addled it. Silence / Addle / stun ' ..
+            'the casts, or bring MDB/MEVA.',
             spell_total, spell_dmg)
     end
     local move_total, move_dmg, worst_move, worst_dmg = 0, 0, nil, 0
@@ -1564,25 +1740,29 @@ local function recommendations(f)
     end
     if move_total >= 4 and f.stuns == 0 and move_dmg > 0 then
         recs[#recs + 1] = string.format(
-            'Enemy used %d TP moves (%d dmg, worst %s %d). ' ..
-            'Stun rotation / TP denial (Subtle Blow, Auspice) ' ..
-            'cuts this hard.', move_total, move_dmg,
-            worst_move or '?', worst_dmg)
+            'Enemy used %d TP moves (%d dmg, worst %s %d) and ' ..
+            'nobody in the party stunned it. Stun rotation / ' ..
+            'TP denial (Subtle Blow, Auspice) cuts this hard.',
+            move_total, move_dmg, worst_move or '?', worst_dmg)
     end
     if f.enemy_buff_casts >= 2 and f.dispels == 0 then
         local names = {}
         for n in pairs(f.enemy_buff_names) do names[#names + 1] = n end
         table.sort(names)
         recs[#recs + 1] = string.format(
-            'Enemy buffed itself %d times (%s), never dispelled. ' ..
-            'Dispel / Finale / Magic Finale slot.',
+            'Enemy buffed itself %d times (%s) and nobody in ' ..
+            'the party dispelled it. Dispel / Finale / Magic ' ..
+            'Finale slot.',
             f.enemy_buff_casts, table.concat(names, ', '))
     end
     if f.hate_flips >= 3 then
-        recs[#recs + 1] = string.format(
-            'Hate flipped %d times (on you %ds). Enmity control: ' ..
-            'let tank build first, dump hate (Super Jump / ' ..
-            'Decoy / Trick Attack), or -enmity in TP set.',
+        recs[#recs + 1] = string.format(tanking
+            and 'Hate flipped %d times (on you %ds, tanking). ' ..
+                'Enmity tools / DT set to hold it steadier.'
+            or 'Hate flipped %d times (on you %ds). Enmity ' ..
+                'control: let tank build first, dump hate ' ..
+                '(Super Jump / Decoy / Trick Attack), or ' ..
+                '-enmity in TP set.',
             f.hate_flips, f.hate_on_me_secs)
     end
 
@@ -1886,8 +2066,61 @@ local function prune_sent()
     return removed
 end
 
+-- Auto-upload on but no usable config/key: say so in game ONCE
+-- per load, with the exact fix, instead of silently queueing
+-- fights the helper can never send. Loose JSON field scan only;
+-- key values are never printed or stored.
+local upload_notice_shown = false
+local function upload_configured()
+    local base = windower.addon_path or 'addons/battlecoach/'
+    local fh = io.open(base .. 'data/upload_config.json', 'r')
+    if not fh then return false end
+    local body = fh:read('*a') or ''
+    fh:close()
+    local function field(k)
+        return body:match('"' .. k .. '"%s*:%s*"([^"]*)"') or ''
+    end
+    local player, url = field('player'), field('url')
+    if player == '' or player == 'YourCharacterName'
+       or url == '' or url:find('RECEIVER-NOT-SET', 1, true) then
+        return false
+    end
+    local key = field('key')
+    if key ~= '' and key ~= 'PASTE-YOUR-KEY-HERE' then
+        return true
+    end
+    local xi_path = field('xichecklist_config')
+    if xi_path ~= '' then
+        local xh = io.open(xi_path, 'r')
+        if xh then
+            local xbody = xh:read('*a') or ''
+            xh:close()
+            if xbody:find('"key"', 1, true)
+               or xbody:find('PlayerKey', 1, true)
+               or xbody:find('Characters', 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+local function maybe_upload_notice()
+    if upload_notice_shown or not settings.upload_auto then
+        return
+    end
+    if upload_configured() then return end
+    upload_notice_shown = true
+    chat('upload not configured: auto-upload is on but ' ..
+        'data/upload_config.json is missing or has no ' ..
+        'player/url/key. Fix: copy upload_config.example.json ' ..
+        'to data/upload_config.json and set player, url and ' ..
+        'key (or xichecklist_config) - or ' ..
+        '//coach upload auto off.')
+end
+
 local function queue_upload(f, force)
     prune_sent()
+    if not force then maybe_upload_notice() end
     if not f or not graph_mod or not graph_mod.json then
         return false, 'no fight/graph yet'
     end
@@ -1983,10 +2216,21 @@ local function upload_status()
         prune .. ')'
 end
 
+-- Fight duration ends at the last combat/death action, not at
+-- whenever the close trigger fires (15s quiet timer, manual stop
+-- minutes later, upload command) - that padded every duration/DPS.
+local function fight_end_stamp(f)
+    local last = f and f.last_action or 0
+    if last and last > 0 then
+        return math.max(f.start or last,
+            math.min(os.time(), last))
+    end
+    return f and f.start or os.time()
+end
 local function end_fight(reason)
     if not F.active then return end
     F.active = false
-    F.ended = os.time()
+    F.ended = fight_end_stamp(F)
     log_event('fight end (' .. (reason or 'done') .. ')')
     last_fight = F
     F.category, F.important = classify_fight(F)
@@ -2203,15 +2447,56 @@ local function sc_is_duplicate(target_id, amt, msg)
             table.remove(recent_sc, i) end
     end
     for _, r in ipairs(recent_sc) do
+        -- Fight-scoped: same SC in a later fight is not a dup.
+        -- An entry recorded on the pull (fight not yet started)
+        -- adopts into the fight it started.
         if r.target == target_id and r.amt == amt
-           and r.msg == msg and now - r.at <= 3 then
+           and r.msg == msg and now - r.at <= 3
+           and (r.fight == F or (not r.active and F.active)) then
             return true, r
         end
     end
     local entry = {target = target_id, amt = amt, msg = msg,
-        at = now, ws_attached = false, self_attached = false}
+        at = now, fight = F, active = F.active,
+        ws_attached = false, self_attached = false}
     recent_sc[#recent_sc + 1] = entry
     return false, entry
+end
+-- Same ride-along problem for additional-effect and spike
+-- (counter/Reprisal/Retaliation) damage: one proc can appear on
+-- more than one participant's packet (owner + pet), same
+-- target/amount/message, near-simultaneously. Credit once.
+-- Window is shorter than SC's 3s and same-packet multi-swing
+-- procs (one actor, several actions in one packet - enspell on
+-- every swing of a multi-attack round) are legit repeats, not
+-- duplicates. Spike key target = the enemy taking spike damage.
+local recent_proc = {}
+local proc_packet_seq = 0
+local function proc_is_duplicate(kind, target_id, amt, msg,
+                                 actor_id)
+    local now = os.clock()
+    for i = #recent_proc, 1, -1 do
+        if now - recent_proc[i].at > 10 then
+            table.remove(recent_proc, i) end
+    end
+    for _, r in ipairs(recent_proc) do
+        if r.kind == kind and r.target == target_id
+           and r.amt == amt and r.msg == msg
+           and now - r.at <= 1.0
+           and (r.fight == F
+                or (not r.active and F.active)) then
+            if r.packet == proc_packet_seq
+               and r.actor == actor_id then
+                return false -- multi-swing proc, same packet
+            end
+            return true
+        end
+    end
+    recent_proc[#recent_proc + 1] = {kind = kind,
+        target = target_id, amt = amt, msg = msg,
+        actor = actor_id, packet = proc_packet_seq, at = now,
+        fight = F, active = F.active}
+    return false
 end
 is_skillchain_msg = function(m)
     -- 302 Cosmic Elucidation, 398, 732 Universal Enlightenment
@@ -2222,6 +2507,7 @@ end
 
 windower.register_event('action', function(act)
     if not act or not act.targets then return end
+    proc_packet_seq = proc_packet_seq + 1
     local me = windower.ffxi.get_player()
     if not me then return end
     local actor_is_me = act.actor_id == me.id
@@ -2247,15 +2533,16 @@ windower.register_event('action', function(act)
     if act.category == 8 and actor_is_npc then
         local aid = action_id(act)
         if not aid or aid == 0 then return end -- interrupted cast
-        if not mob_involved(act.actor_id, ids)
-           and not any_target_friendly() then
+        if not credit_involved(act.actor_id, ids,
+               any_target_friendly()) then
             return -- someone else's mob casting: not our fight
         end
         local disp_name = unresolved_name(name) and 'a spell' or name
         touch_combat(act.actor_id)
         log_event(mob_name(act.actor_id) .. ' starts casting ' .. disp_name)
         mechanic_event(mob_name(act.actor_id), 'starts casting ' .. disp_name, 0)
-        if not DISPEL_WORTHY[name:lower()] then
+        if not DISPEL_WORTHY[name:lower()]
+           and self_can(SILENCE_JOBS) then
             live_alert('silence:' .. name, 'SILENCE? ' ..
                 mob_name(act.actor_id) .. ' casting ' .. disp_name, 12)
         end
@@ -2269,16 +2556,19 @@ windower.register_event('action', function(act)
     if act.category == 7 and actor_is_npc then
         local aid = action_id(act)
         if not aid or aid == 0 then return end -- interrupted/death-cancelled
-        if not mob_involved(act.actor_id, ids)
-           and not any_target_friendly() then
+        if not credit_involved(act.actor_id, ids,
+               any_target_friendly()) then
             return -- someone else's mob readying: not our fight
         end
         local disp_name = unresolved_name(name) and 'a TP move' or name
         touch_combat(act.actor_id)
         log_event(mob_name(act.actor_id) .. ' readies ' .. disp_name)
         mechanic_event(mob_name(act.actor_id), 'readies ' .. disp_name, 0)
-        live_alert('stun:' .. name, 'STUN? ' ..
-            mob_name(act.actor_id) .. ' readies ' .. disp_name, 10)
+        if self_can(STUN_JOBS) then
+            live_alert('stun:' .. name, 'STUN? ' ..
+                mob_name(act.actor_id) .. ' readies ' ..
+                disp_name, 10)
+        end
         if aoe_mod then
             local t0 = act.targets and act.targets[1]
             aoe_mod.on_enemy_action(name, 7, act.actor_id,
@@ -2292,34 +2582,49 @@ windower.register_event('action', function(act)
     -- spent on the later ones) wrecked count/avg TP.
     local ws_packet_row, ep_ws_packet_row = nil, nil
     local ws_all_row, ep_ws_all_row, ws_event_row = nil, nil, nil
+    local coach_counted = {} -- dispel/silence/stun once per packet
     for _, t in ipairs(act.targets) do
         local target_is_me = t.id == me.id
+        -- Involvement for THIS target pair, decided before any
+        -- touch_combat tracks the mob (which would make every
+        -- mob "involved" after the fact).
+        local enemy_id = actor_friendly and t.id
+            or (actor_is_npc and act.actor_id or nil)
+        local involved = enemy_id ~= nil
+            and credit_involved(enemy_id, ids,
+                actor_is_npc and is_friendly(t.id, ids))
+            or false
+        local skip_action = (actor_friendly and is_enemy(t.id)
+                and not involved)
+            or (actor_is_npc and is_friendly(t.id, ids)
+                and not involved)
         -- v1.3.6 hate fallbacks: target_index is often 0 even on
         -- aggro'd mobs, so remember who each mob last acted on
         -- (its victim) and who last acted on it (last attacker).
         if actor_is_npc and is_friendly(t.id, ids)
-           and mob_involved(act.actor_id, ids) then
+           and involved then
             F.hate_obs[act.actor_id] = F.hate_obs[act.actor_id] or {}
             local o = F.hate_obs[act.actor_id]
             o.victim_id, o.victim_at = t.id, os.time()
             F.last_enemy_id, F.last_enemy_at = act.actor_id, os.time()
         elseif actor_friendly and is_enemy(t.id)
-               and mob_involved(t.id, ids) then
+               and involved then
             F.hate_obs[t.id] = F.hate_obs[t.id] or {}
             local o = F.hate_obs[t.id]
             o.attacker_id, o.attacker_at = act.actor_id, os.time()
             F.last_enemy_id, F.last_enemy_at = t.id, os.time()
         end
         if act.category == 1 and actor_friendly
-           and is_enemy(t.id) then
+           and is_enemy(t.id) and involved then
             if not F.active then touch_combat(t.id) end
             parse_multi(act.actor_id, t.actions)
         end
         for _, a in ipairs(t.actions or {}) do
+          if not skip_action then
             local dmg = a.param or 0
             local sc_dup, sc_entry = false, nil
             local sc_credit_id = act.actor_id
-            if actor_friendly and is_enemy(t.id)
+            if involved and actor_friendly and is_enemy(t.id)
                and a.has_add_effect
                and is_skillchain_msg(a.add_effect_message)
                and (a.add_effect_param or 0) > 0 then
@@ -2328,34 +2633,65 @@ windower.register_event('action', function(act)
                 sc_credit_id = pet_owner(act.actor_id)
                     or act.actor_id
             end
-            if (actor_friendly and is_enemy(t.id))
-               or (actor_is_npc and is_friendly(t.id, ids)) then
+            -- Add-effect/spike: dedupe ride-alongs, pet procs
+            -- credit the owner like skillchains do.
+            local add_dup = false
+            local add_credit_id = pet_owner(act.actor_id)
+                or act.actor_id
+            if involved and actor_friendly and is_enemy(t.id)
+               and a.has_add_effect
+               and PARSE_MSG.add_effect[a.add_effect_message]
+               and (a.add_effect_param or 0) > 0 then
+                add_dup = proc_is_duplicate('add', t.id,
+                    a.add_effect_param, a.add_effect_message,
+                    act.actor_id)
+            end
+            local spike_dup = false
+            local spike_credit_id = pet_owner(t.id) or t.id
+            if involved and actor_is_npc
+               and is_friendly(t.id, ids)
+               and a.has_spike_effect
+               and (a.spike_effect_param or 0) > 0 then
+                spike_dup = proc_is_duplicate('spike',
+                    act.actor_id, a.spike_effect_param,
+                    a.spike_effect_message, act.actor_id)
+            end
+            if involved and ((actor_friendly and is_enemy(t.id))
+               or (actor_is_npc and is_friendly(t.id, ids))) then
                 if not F.active then
                     touch_combat(actor_friendly and t.id
                         or act.actor_id)
                 end
                 parse_action(act, t, a, name, actor_friendly,
-                    actor_is_npc, ids, sc_dup, sc_credit_id)
+                    actor_is_npc, ids, {involved = involved,
+                        sc_dup = sc_dup,
+                        sc_credit_id = sc_credit_id,
+                        add_dup = add_dup,
+                        add_credit_id = add_credit_id,
+                        spike_dup = spike_dup,
+                        spike_credit_id = spike_credit_id})
                 -- Additional-effect and spike (counter/Reprisal/
                 -- Retaliation) damage is the friendly's damage:
                 -- credit dealt like skillchains already are.
-                if actor_friendly and a.has_add_effect
+                if actor_friendly and not add_dup
+                   and a.has_add_effect
                    and PARSE_MSG.add_effect[a.add_effect_message]
                    and (a.add_effect_param or 0) > 0 then
-                    party_add(act.actor_id, 'dealt',
+                    party_add(add_credit_id, 'dealt',
                         a.add_effect_param)
-                    if actor_is_me then
+                    if add_credit_id == me.id then
                         F.dealt = F.dealt + a.add_effect_param
                         add_to(F.by_dealt, 'Add. effect',
                             a.add_effect_param)
                     end
                 end
-                if actor_is_npc and is_friendly(t.id, ids)
+                if actor_is_npc and not spike_dup
+                   and is_friendly(t.id, ids)
                    and a.has_spike_effect
                    and (a.spike_effect_param or 0) > 0 then
-                    party_add(t.id, 'dealt',
+                    party_add(spike_credit_id, 'dealt',
                         a.spike_effect_param)
-                    if target_is_me then
+                    if spike_credit_id == me.id then
                         F.dealt = F.dealt + a.spike_effect_param
                         add_to(F.by_dealt, 'Spike/counter',
                             a.spike_effect_param)
@@ -2364,13 +2700,13 @@ windower.register_event('action', function(act)
             end
             -- v1.4 graph capture (own fights only).
             if dmg > 0 and actor_friendly and is_enemy(t.id)
-               and (mob_involved(t.id, ids) or F.active) then
+               and involved then
                 if not F.active then touch_combat(t.id) end
                 ep_track(t.id)
                 party_add(act.actor_id, 'dealt', dmg)
             elseif dmg > 0 and actor_is_npc
                    and is_friendly(t.id, ids)
-                   and mob_involved(act.actor_id, ids) then
+                   and involved then
                 if not F.active then touch_combat(act.actor_id) end
                 ep_track(act.actor_id)
                 party_add(t.id, 'taken', dmg)
@@ -2378,7 +2714,7 @@ windower.register_event('action', function(act)
                     mob_name(act.actor_id), dmg)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
-               and F.active then
+               and involved and F.active then
                 if act_is_ja then
                     graph_event('ja', mob_name(act.actor_id),
                         name, dmg)
@@ -2462,18 +2798,50 @@ windower.register_event('action', function(act)
                     end
                 end
             end
-            if act.category == 4 and actor_friendly and F.active then
+            -- Coach counters are PARTY-wide: anyone dispelling /
+            -- silencing / stunning counts, not just you (Addle
+            -- counts as silence). Once per packet, involved mob.
+            if act.category == 4 and actor_friendly and F.active
+               and involved and is_enemy(t.id) then
                 local ln3 = name:lower()
                 if ln3:find('dispel') or ln3:find('finale') then
                     graph_event('dispel', mob_name(act.actor_id), name, 0)
-                elseif ln3:find('silence') then
+                    if not coach_counted.dispel then
+                        coach_counted.dispel = true
+                        F.dispels = F.dispels + 1
+                    end
+                elseif ln3:find('silence') or ln3:find('addle') then
                     graph_event('silence', mob_name(act.actor_id), name, 0)
+                    if not coach_counted.silence then
+                        coach_counted.silence = true
+                        F.silences = F.silences + 1
+                    end
                 elseif ln3:find('stun') then
                     graph_event('stun', mob_name(act.actor_id), name, 0)
+                    if not coach_counted.stun then
+                        coach_counted.stun = true
+                        F.stuns = F.stuns + 1
+                    end
+                end
+            end
+            if actor_friendly and F.active and involved
+               and is_enemy(t.id)
+               and (act.category == 6 or act.category == 14
+                    or act.category == 15
+                    or (act.category == 3 and act_is_ja)
+                    or act.category == 3) then
+                local ln4 = name:lower()
+                if (ln4:find('stun') or ln4:find('weapon bash')
+                    or ln4:find('shield bash')
+                    or ln4:find('flat blade')
+                    or ln4:find('head butt'))
+                   and not coach_counted.stun then
+                    coach_counted.stun = true
+                    F.stuns = F.stuns + 1
                 end
             end
             if dmg > 0 and actor_is_npc and is_friendly(t.id, ids)
-               and F.active and dmg >= 800 then
+               and involved and F.active and dmg >= 800 then
                 graph_event('spike', mob_name(t.id),
                     name .. ' from ' .. mob_name(act.actor_id), dmg)
             end
@@ -2481,7 +2849,7 @@ windower.register_event('action', function(act)
                and is_skillchain_msg(a.add_effect_message)
                and (a.add_effect_param or 0) > 0
                and actor_friendly and is_enemy(t.id)
-               and (F.active or mob_involved(t.id, ids)) then
+               and involved then
                 if not F.active then touch_combat(t.id) end
                 party_add(sc_credit_id, 'dealt',
                     a.add_effect_param)
@@ -2607,13 +2975,7 @@ windower.register_event('action', function(act)
             elseif actor_is_me and act.category == 4 then
                 local spell = res_lookup(res.spells, act.param)
                 local lname = name:lower()
-                if lname:find('dispel') or lname:find('finale') then
-                    F.dispels = F.dispels + 1
-                elseif lname:find('silence') then
-                    F.silences = F.silences + 1
-                elseif lname:find('stun') then
-                    F.stuns = F.stuns + 1
-                elseif lname:find('cure') or lname:find('curaga') then
+                if lname:find('cure') or lname:find('curaga') then
                     F.cures_cast = F.cures_cast + 1
                 end
                 if is_npc(t.id) then
@@ -2638,12 +3000,6 @@ windower.register_event('action', function(act)
                 -- Damaging JAs (jumps etc.) land here, not in
                 -- WS efficiency: no TP spent, no WS row.
                 if is_enemy(t.id) then touch_combat(t.id) end
-                local lname = name:lower()
-                if lname:find('stun') or lname:find('weapon bash')
-                   or lname:find('shield bash')
-                   or lname:find('flat blade') then
-                    F.stuns = F.stuns + 1
-                end
                 if dmg > 0 and is_enemy(t.id)
                    and PARSE_MSG.ja_hit[a.message] then
                     F.dealt = F.dealt + dmg
@@ -2689,7 +3045,12 @@ windower.register_event('action', function(act)
                     local max_hp = me.vitals and me.vitals.max_hp or 0
                     if max_hp > 0 and dmg >= max_hp * 0.20 then
                         live_alert('dt-spike', string.format(
-                            'DT! %s hit %d (%.0f%% HP) - hybrid/DT set',
+                            is_tanking(F, math.max(1,
+                                os.time() - F.start))
+                            and 'DT! %s hit %d (%.0f%% HP) - ' ..
+                                'tanking it, DT set / healer check'
+                            or 'DT! %s hit %d (%.0f%% HP) - ' ..
+                                'hybrid/DT set',
                             src, dmg, dmg * 100 / max_hp), 20)
                     end
                 end
@@ -2758,6 +3119,7 @@ windower.register_event('action', function(act)
                         mob_name(act.actor_id), dmg)
                 end
             end
+          end -- not skip_action
         end
     end
 end)
@@ -2773,9 +3135,11 @@ windower.register_event('action message',
             local involved = is_me
                 or (EP and EP.tracked[target_id] ~= nil)
                 or (F.active and F.mobs and F.mobs[target_id])
-                or is_friendly(target_id, ids)
+                or (is_friendly(target_id, ids)
+                    and (F.active or EP
+                         or credit_involved(actor_id, ids, true)))
                 or (is_friendly(actor_id, ids)
-                    and is_enemy(target_id))
+                    and credit_involved(target_id, ids, false))
                 or (F.active and is_enemy(actor_id)
                     and F.mobs and F.mobs[actor_id])
             if involved then
@@ -2786,6 +3150,7 @@ windower.register_event('action message',
                     touch_combat(target_id)
                 elseif F.active then
                     F.last_combat = os.time()
+                    F.last_action = os.time()
                 end
                 if is_friendly(target_id, ids) then
                     local pe = party_entry(target_id)
@@ -2823,8 +3188,11 @@ windower.register_event('action message',
                         or nil}
                 log_event(who .. ' dies')
                 graph_event('death', who, 'killed by ' .. mob_name(actor_id), 0)
+                F.last_action = os.time() -- death = last action
                 if F.target_id and target_id == F.target_id then
                     -- Give adds a few seconds before closing.
+                    -- (last_combat is the close timer only;
+                    -- ended stamps from last_action.)
                     F.last_combat = os.time() - 10
                 end
             end
@@ -2907,46 +3275,53 @@ windower.register_event('lose buff', function(buff_id)
     end
 end)
 
--- Buff uptime: self from get_player().buffs, party/alliance from
--- get_party() member buffs (0x076). Trusts may not report buffs.
-local function accum_buffs(store, buffs, dt, debuff_store)
+-- Buff uptime: self from get_player().buffs, party from the
+-- 0x076 cache (get_party() has no buffs field). Dedupe by buff
+-- NAME, not id: two Marches (different ids, same name) are one
+-- uptime, not double. Clamp every buff's seconds to sample_secs
+-- so uptime can never exceed 100%.
+local function accum_buffs(store, buffs, dt, debuff_store, cap)
     if not buffs then return end
     local seen = {}
     for _, bid in pairs(buffs) do
-        if type(bid) == 'number' and bid > 0 and bid ~= 255
-           and not seen[bid] then
-            seen[bid] = true
+        if type(bid) == 'number' and bid > 0 and bid ~= 255 then
             local name = buff_name(bid)
-            local target = (debuff_store
-                and BAD_STATUS[name:lower()]) and debuff_store
-                or store
-            target[name] = (target[name] or 0) + dt
+            if not seen[name] then
+                seen[name] = true
+                local target = (debuff_store
+                    and BAD_STATUS[name:lower()])
+                    and debuff_store or store
+                target[name] = math.min(cap or math.huge,
+                    (target[name] or 0) + dt)
+            end
         end
     end
 end
-local function sample_party_buffs(party_buffs, dt, party_debuffs)
+local function sample_party_buffs(party_buffs, dt, party_debuffs,
+                                  cap)
     if not feature_on('partyuptime') then return end
     local ok, party = pcall(windower.ffxi.get_party)
     if not ok or not party then return end
     local function scan(tbl)
         for _, m in pairs(tbl) do
             if type(m) == 'table' then
-                local buffs = m.buffs or (m.mob and m.mob.buffs)
-                if m.name and buffs then
+                local mid = m.mob and m.mob.id
+                local entry = mid and party_buff_cache[mid]
+                if m.name and entry then
                     local set = {}
-                    for _, bid in pairs(buffs) do
-                        if type(bid) == 'number' and bid > 0 then
-                            set[buff_name(bid)] = true
-                        end
+                    for _, bid in ipairs(entry.buffs) do
+                        set[buff_name(bid)] = true
                     end
                     current_buffs[m.name] = set
+                    current_buffs[mid] = set
                     party_buffs[m.name] = party_buffs[m.name] or {}
                     if party_debuffs then
                         party_debuffs[m.name] =
                             party_debuffs[m.name] or {}
                     end
-                    accum_buffs(party_buffs[m.name], buffs, dt,
-                        party_debuffs and party_debuffs[m.name])
+                    accum_buffs(party_buffs[m.name], entry.buffs,
+                        dt, party_debuffs
+                            and party_debuffs[m.name], cap)
                 elseif not m.mob then scan(m) end
             end
         end
@@ -2963,8 +3338,12 @@ local function sample()
         if edt > 0 then
             EP.sample_secs = EP.sample_secs + edt
             local me = windower.ffxi.get_player()
-            if me then accum_buffs(EP.buff_secs, me.buffs, edt) end
-            sample_party_buffs(EP.party_buffs, edt, EP.party_debuffs)
+            if me then
+                accum_buffs(EP.buff_secs, me.buffs, edt, nil,
+                    EP.sample_secs)
+            end
+            sample_party_buffs(EP.party_buffs, edt,
+                EP.party_debuffs, EP.sample_secs)
             capture_jobs(EP)
         end
     end
@@ -2982,22 +3361,26 @@ local function sample()
         if me.buffs then
             local seen = {}
             for _, bid in pairs(me.buffs) do
-                if type(bid) == 'number' and bid > 0
-                   and not seen[bid] then
-                    seen[bid] = true
+                if type(bid) == 'number' and bid > 0 then
                     local name = buff_name(bid)
-                    F.buff_secs[name] =
-                        (F.buff_secs[name] or 0) + dt
-                    if BAD_STATUS[name:lower()] then
-                        local e = F.debuffs_on_me[name] or
-                            {count = 0, secs = 0}
-                        e.secs = e.secs + dt
-                        F.debuffs_on_me[name] = e
+                    if not seen[name] then
+                        seen[name] = true
+                        F.buff_secs[name] = math.min(
+                            F.sample_secs,
+                            (F.buff_secs[name] or 0) + dt)
+                        if BAD_STATUS[name:lower()] then
+                            local e = F.debuffs_on_me[name] or
+                                {count = 0, secs = 0}
+                            e.secs = math.min(F.sample_secs,
+                                e.secs + dt)
+                            F.debuffs_on_me[name] = e
+                        end
                     end
                 end
             end
         end
-        sample_party_buffs(F.party_buffs, dt, F.party_debuffs)
+        sample_party_buffs(F.party_buffs, dt, F.party_debuffs,
+            F.sample_secs)
         capture_jobs(F)
         local hpp = me.vitals and me.vitals.hpp
         if hpp then
@@ -3096,8 +3479,13 @@ local function sample()
                 F.hate_src = src
                 if reliable and me and holder.id == me.id then
                     F.hate_on_me_secs = F.hate_on_me_secs + dt
-                    live_alert('hate', 'HATE ON YOU - DT / dump hate ' ..
-                        '(Super Jump, Decoy, Trick Attack)', 15)
+                    live_alert('hate', is_tanking(F,
+                            math.max(1, now - F.start))
+                        and 'HATE ON YOU - tanking it, DT set / ' ..
+                            'hold enmity'
+                        or 'HATE ON YOU - DT / dump hate ' ..
+                            '(Super Jump, Decoy, Trick Attack)',
+                        15)
                 end
             end
         end
@@ -3633,6 +4021,7 @@ windower.register_event('addon command', function(...)
                 (settings.upload_auto and 'on' or 'off') ..
                 ' (important boss/arena fights only; ' ..
                 '//coach upload forces any fight)')
+            maybe_upload_notice()
         elseif sub == 'status' then
             chat('upload: ' .. upload_status())
         elseif sub == 'prune' then
@@ -3659,7 +4048,7 @@ windower.register_event('addon command', function(...)
             end
         else
             local f = F.active and F or last_fight
-            if F.active then f.ended = os.time() end
+            if F.active then f.ended = fight_end_stamp(F) end
             local ok, msg = queue_upload(f, true)
             chat(msg)
         end
@@ -3797,4 +4186,5 @@ updater_mod.init{repo = 'battlecoach', version = _addon.version,
     reload_name = 'battlecoach', prefix = 'BattleCoach'}
 
 prune_sent() -- on load: clear old uploaded fights
+maybe_upload_notice() -- existing users: auto on, no key = tell them
 render()
