@@ -125,7 +125,7 @@ section, for example:
 - Average WS at 2400 TP -> WS closer to 1000
 
 The full report and timeline are also saved to
-`addons/battlecoach/data/last_fight.txt`.
+`addons/battlecoach/data/last_fight_<character>.txt`.
 
 ## Commands
 
@@ -160,7 +160,7 @@ The full report and timeline are also saved to
 ## Party graph (FFLogs-style)
 
 Every fight also tracks you, party, trusts and pets per second.
-When a fight ends, `addons/battlecoach/data/graph.html` is written:
+When a fight ends, `addons/battlecoach/data/graph_<character>.html` is written:
 dark report page with a DPS-over-time graph (Total + one line per
 member, click legend names to toggle, boss HP% dashed overlay),
 and tabs for Damage Done, Damage Taken, Healing, Deaths (with
@@ -170,7 +170,7 @@ last-15s recap), Buffs (party buff + debuff uptime), WS
 
 `//coach graph` re-exports the current/last fight and prints the
 path; `//coach graph open` also tries to open it in your browser.
-The [Graph] footer button exports too. `data/fight.json` is
+The [Graph] footer button exports too. `data/fight_<character>.json` is
 written alongside it for the compare-site charts page upload.
 
 Aminon / kill-speed analysis: `//coach phase <label>` drops a
@@ -179,7 +179,7 @@ graph and site charts show phase lines + per-phase DPS, a
 Timeline tab (mechanics, WS, dispels, silences, stuns, damage
 spikes 800+, deaths), idle gaps per player (5s+ dealing no
 damage), buff/debuff uptime, WS efficiency, boss HP% overlay,
-death recaps, and a compare upload for a second fight.json with
+death recaps, and a compare upload for a second fight file with
 kill-speed and per-player DPS deltas. On the charts site,
 Compare best kill (or the Best button on a fight row) overlays
 the fastest uploaded kill of the same target + category. Open the file in any

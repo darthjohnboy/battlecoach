@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.12.2
+
+- Multibox cross-contamination fix: the live-fight snapshot is
+  now per character (`data/live_fight_snapshot_<character>.lua`,
+  character name stamped inside; a mismatched stamp is refused).
+  The old shared snapshot let one client restore and report
+  another client's fight after a reload - that legacy file is
+  discarded on load and never restored. `//coach reset` clears
+  only your own snapshot.
+- Same class, same fix: `last_fight_<character>.txt`,
+  `graph_<character>.html` and `fight_<character>.json` are
+  per character now instead of one shared file every client
+  overwrote. The upload queue stays shared by design (filenames
+  and fight JSON are stamped with the recording character, and
+  the helper uploads each under that character's key); the
+  upload status line now names who the uploads were for.
+
 ## 1.12.1
 
 - Cloud of Darkness (HTMB, Reisenjima Sanctorium) was labelled

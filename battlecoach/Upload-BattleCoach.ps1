@@ -60,7 +60,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.12.0'
+$script:HelperVersion = '1.12.2'
 $script:HelperUpdateUrl = 'https://raw.githubusercontent.com/' +
     'darthjohnboy/battlecoach/main/battlecoach/Upload-BattleCoach.ps1'
 # Captured at script scope: inside a function $MyInvocation
@@ -337,7 +337,7 @@ try {
         New-Item -ItemType Directory -Path $sentDir | Out-Null
     }
 
-    $sent = 0; $failed = 0; $lastError = ''
+    $sent = 0; $failed = 0; $lastError = ''; $whoList = @()
     foreach ($file in $files) {
         try {
             $fight = Get-Content -LiteralPath $file.FullName -Raw `
@@ -389,13 +389,15 @@ try {
             Move-Item -LiteralPath $file.FullName `
                 -Destination (Join-Path $sentDir $file.Name) -Force
             $sent++
+            if ($whoList -notcontains $who) { $whoList += $who }
         } else {
             $failed++
         }
     }
     if ($DryRun) { exit 0 }
     if ($failed -eq 0) {
-        Write-Status "uploaded $sent fight(s) to checklist charts"
+        Write-Status ("uploaded $sent fight(s) to checklist charts" +
+            $(if ($whoList.Count) { " (for " + ($whoList -join ', ') + ")" } else { '' }))
     } else {
         Write-Status "uploaded $sent, failed $failed - $lastError"
     }

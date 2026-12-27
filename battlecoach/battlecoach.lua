@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.1
+BattleCoach v1.12.2
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.1'
+_addon.version = '1.12.2'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -253,11 +253,35 @@ end
 
 -- Live-fight snapshot: an auto-update reload (or any reload) mid-
 -- fight must not lose the fight. The active fight table is plain
--- data, so it is serialized to data/live_fight_snapshot.lua every
--- ~10s while fighting and on unload, and restored on load when
--- fresh (<10 min). Cleared when the fight ends or is reset.
-local snapshot_path = (windower.addon_path or '')
+-- data, so it is serialized every ~10s while fighting and on
+-- unload, and restored on load when fresh (<10 min). Cleared
+-- when the fight ends or is reset.
+-- v1.12.2 multibox: the snapshot file is PER CHARACTER
+-- (data/live_fight_snapshot_<character>.lua) and stamped with
+-- the character name inside. The old shared
+-- data/live_fight_snapshot.lua let one client restore (and
+-- report) another client's fight after a reload; that legacy
+-- file is deleted on load and never restored. A snapshot whose
+-- stamp does not match this character is refused and discarded.
+local legacy_snapshot_path = (windower.addon_path or '')
     .. 'data/live_fight_snapshot.lua'
+local function self_character_name()
+    local ok, me = pcall(windower.ffxi.get_player)
+    if ok and me and type(me.name) == 'string' and me.name ~= '' then
+        return me.name
+    end
+    return nil
+end
+local function char_file_tag(name)
+    return (name or 'unknown'):gsub('[^%w_%-]+', '_')
+end
+local function snapshot_path()
+    local name = self_character_name()
+    if not name then return nil end
+    return (windower.addon_path or '')
+        .. 'data/live_fight_snapshot_' .. char_file_tag(name)
+        .. '.lua'
+end
 local last_snapshot_at = 0
 local function serialize_value(v, depth, out)
     local tv = type(v)
@@ -288,7 +312,11 @@ local function serialize_value(v, depth, out)
 end
 local function persist_fight_snapshot()
     if not F or not F.active then return false end
+    local name = self_character_name()
+    local path = snapshot_path()
+    if not name or not path then return false end
     local out = {'return {saved_at=', tostring(os.time()),
+                 ',character=', string.format('%q', name),
                  ',fight='}
     serialize_value(F, 0, out)
     out[#out + 1] = '}\n'
@@ -298,7 +326,7 @@ local function persist_fight_snapshot()
                 .. 'data')
         end
     end)
-    local fh = io.open(snapshot_path, 'w')
+    local fh = io.open(path, 'w')
     if not fh then return false end
     fh:write(table.concat(out))
     fh:close()
@@ -306,10 +334,17 @@ local function persist_fight_snapshot()
     return true
 end
 local function clear_fight_snapshot()
-    os.remove(snapshot_path)
+    -- Own snapshot only; other clients' files are theirs.
+    local path = snapshot_path()
+    if path then os.remove(path) end
 end
 local function restore_fight_snapshot()
-    local fh = io.open(snapshot_path, 'r')
+    -- Legacy shared snapshot: never restore, always discard.
+    os.remove(legacy_snapshot_path)
+    local name = self_character_name()
+    local path = snapshot_path()
+    if not name or not path then return false end
+    local fh = io.open(path, 'r')
     if not fh then return false end
     local body = fh:read('*a') or ''
     fh:close()
@@ -321,6 +356,8 @@ local function restore_fight_snapshot()
     if not ok or type(snap) ~= 'table'
         or type(snap.fight) ~= 'table'
         or not snap.fight.active
+        or type(snap.character) ~= 'string'
+        or snap.character:lower() ~= name:lower()
         or type(snap.saved_at) ~= 'number'
         or now - snap.saved_at >= 600
         or snap.saved_at > now + 60
@@ -2247,7 +2284,8 @@ local function save_report(f)
     local ok, files = pcall(require, 'files')
     if not ok or not files then return end
     local ok2, file = pcall(files.new,
-        'data/last_fight.txt', true)
+        'data/last_fight_' .. char_file_tag(self_character_name())
+        .. '.txt', true)
     if not ok2 or not file then return end
     local body = table.concat(report_lines(f), '\n') ..
         '\n\n-- Timeline --\n' .. table.concat(f.events, '\n') .. '\n'
@@ -2266,17 +2304,20 @@ local function save_graph(f)
     if not graph_mod then return nil end
     local ok, files = pcall(require, 'files')
     if not ok or not files then return nil end
-    local ok2, file = pcall(files.new, 'data/graph.html', true)
+    local tag = char_file_tag(self_character_name())
+    local ok2, file = pcall(files.new,
+        'data/graph_' .. tag .. '.html', true)
     if not ok2 or not file then return nil end
     local ok3 = pcall(function() file:write(graph_mod.html(f)) end)
     if not ok3 then return nil end
     -- fight.json for the compare-site charts page upload.
-    local ok4, jfile = pcall(files.new, 'data/fight.json', true)
+    local ok4, jfile = pcall(files.new,
+        'data/fight_' .. tag .. '.json', true)
     if ok4 and jfile and graph_mod.json then
         pcall(function() jfile:write(graph_mod.json(f)) end)
     end
     return (windower.addon_path or 'addons/battlecoach/') ..
-        'data/graph.html'
+        'data/graph_' .. tag .. '.html'
 end
 
 -- v1.5 auto-upload to the checklist compare charts page.
@@ -4300,7 +4341,7 @@ local function help()
         'phase <name> help')
     chat('Fights auto-start on damage and auto-report after ' ..
         '15 quiet seconds. Report is also saved to ' ..
-        'addons/battlecoach/data/last_fight.txt')
+        'addons/battlecoach/data/last_fight_<character>.txt')
 end
 
 windower.register_event('addon command', function(...)
@@ -4383,7 +4424,7 @@ windower.register_event('addon command', function(...)
             if not path then
                 chat('graph export failed')
             else
-                chat('graph exported: ' .. path .. ' + data/fight.json')
+                chat('graph exported: ' .. path)
                 local sub = args[2] and
                     tostring(args[2]):lower() or ''
                 if sub == 'open' then
