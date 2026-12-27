@@ -8,9 +8,16 @@
 --   version 1.2.3
 --   <path/in/repo> <path/in/addon/folder>
 -- If the manifest version is newer than _addon.version, every listed
--- file is downloaded to <file>.upd-tmp, syntax-checked (loadfile) for
--- .lua files, and only then moved into place, keeping the previous
--- copy as <file>.bak. The addon then reloads itself.
+-- file is downloaded to <file>.upd-tmp and verified before anything
+-- live is touched: non-empty, Lua chunk loads (loadfile), and
+-- battlecoach.lua must carry the manifest version marker
+-- (_addon.version = '<remote>'). Only then are files swapped in,
+-- keeping the previous copy as <file>.bak; any swap failure rolls
+-- every already-installed file back from its .bak and does NOT
+-- reload. A failed check/download/verify/swap does not stamp the
+-- daily-check time, so the next load retries; only a completed
+-- check (up to date or updated) suppresses re-checks for a day.
+-- The addon then reloads itself after a successful update.
 --
 -- Auto-check runs once a day, ~15s after load. Manual check and the
 -- auto on/off toggle come from the addon's own command (//mel update,
@@ -141,6 +148,33 @@ local function copy_file(src, dst)
     return true
 end
 
+-- Verify a downloaded file body before it is staged for swap.
+-- Returns true, or nil + reason. Catches empty/truncated bodies,
+-- HTML error pages, unparseable Lua, and a battlecoach.lua that
+-- does not carry the manifest version (wrong/stale file).
+local function verify_download(local_path, body, remote_version)
+    if not body or body:match('^%s*$') then
+        return nil, 'empty download'
+    end
+    if body:match('^%s*<') then
+        return nil, 'download is not Lua (HTML error page?)'
+    end
+    if local_path == 'battlecoach.lua' then
+        local marker = "_addon.version = '"
+            .. remote_version:gsub('%.', '%%.') .. "'"
+        if not body:find(marker) then
+            -- Accept double quotes too.
+            local marker2 = '_addon.version = "'
+                .. remote_version:gsub('%.', '%%.') .. '"'
+            if not body:find(marker2) then
+                return nil, 'version marker for v'
+                    .. remote_version .. ' missing'
+            end
+        end
+    end
+    return true
+end
+
 -- Full check + download. manual=true reports "up to date" and errors
 -- in chat; the daily auto-check only speaks when it updates or fails
 -- mid-download.
@@ -163,16 +197,19 @@ local function run_update(manual)
     local lock = io.open(lock_path(), 'w')
     if lock then lock:write(tostring(os.time())) lock:close() end
 
-    local function done()
+    -- Only a completed check stamps last_check. Any failure
+    -- (fetch, manifest, download, verify, swap) leaves it alone
+    -- so the next load retries instead of waiting a day.
+    local function done(success)
         os.remove(lock_path())
-        state.last_check = os.time()
+        if success then state.last_check = os.time() end
         save_state()
     end
 
     local manifest, err = fetch(raw_url('update.txt'))
     if not manifest then
-        if manual then chat(167, 'update check failed (' .. tostring(err) .. ').') end
-        done()
+        if manual then chat(167, 'update check failed (' .. tostring(err) .. '). Will retry next load.') end
+        done(false)
         return
     end
 
@@ -192,7 +229,7 @@ local function run_update(manual)
 
     if not remote_version or #files == 0 then
         if manual then chat(167, 'update manifest on GitHub is empty or unreadable.') end
-        done()
+        done(false)
         return
     end
 
@@ -200,7 +237,7 @@ local function run_update(manual)
         if manual then
             chat(207, 'up to date (v' .. cfg.version .. ', GitHub has v' .. remote_version .. ').')
         end
-        done()
+        done(true)
         return
     end
 
@@ -216,7 +253,7 @@ local function run_update(manual)
             chat(167, 'update aborted: could not download ' .. entry.repo
                 .. ' (' .. tostring(ferr) .. '). Nothing changed.')
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         ensure_parent_dirs(entry.local_path)
@@ -225,39 +262,85 @@ local function run_update(manual)
         if not fo then
             chat(167, 'update aborted: cannot write ' .. entry.local_path .. '. Nothing changed.')
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         fo:write(body)
         fo:close()
-        if entry.local_path:match('%.lua$') and not loadfile(tmp) then
-            chat(167, 'update aborted: downloaded ' .. entry.local_path
-                .. ' does not parse. Nothing changed.')
+        local vok, verr = verify_download(entry.local_path,
+            body, remote_version)
+        if vok and entry.local_path:match('%.lua$')
+            and not loadfile(tmp) then
+            vok, verr = nil, 'downloaded file does not parse'
+        end
+        if not vok then
+            chat(167, 'update aborted: ' .. entry.local_path
+                .. ' failed verification (' .. tostring(verr)
+                .. '). Nothing changed.')
             os.remove(tmp)
             for _, s in ipairs(staged) do os.remove(s.tmp) end
-            done()
+            done(false)
             return
         end
         staged[#staged + 1] = { tmp = tmp, local_path = entry.local_path }
     end
 
-    -- All staged: back up current copies, then move new files in.
-    for _, s in ipairs(staged) do
-        local dest = windower.addon_path .. s.local_path
-        copy_file(dest, dest .. '.bak')
-        os.remove(dest)
-        if not os.rename(s.tmp, dest) then
-            -- Rename can fail across odd paths; fall back to copy.
-            if copy_file(s.tmp, dest) then
-                os.remove(s.tmp)
+    -- All staged and verified: back up every current copy first.
+    -- If any backup or install step fails, roll every file back
+    -- from its .bak and do not reload - a half-updated addon
+    -- (new battlecoach.lua, old aoe.lua) is worse than no update.
+    local function rollback(installed)
+        for _, s in ipairs(installed) do
+            local dest = windower.addon_path .. s.local_path
+            if s.had_dest then
+                copy_file(dest .. '.bak', dest)
             else
-                chat(167, 'could not install ' .. s.local_path
-                    .. ' - previous copy kept as ' .. s.local_path .. '.bak')
+                os.remove(dest)
             end
         end
+        for _, s in ipairs(staged) do os.remove(s.tmp) end
+    end
+    for _, s in ipairs(staged) do
+        local dest = windower.addon_path .. s.local_path
+        local fh = io.open(dest, 'rb')
+        s.had_dest = fh ~= nil
+        if fh then fh:close() end
+        if s.had_dest and not copy_file(dest, dest .. '.bak') then
+            chat(167, 'update aborted: could not back up '
+                .. s.local_path .. '. Nothing changed.')
+            rollback({})
+            done(false)
+            return
+        end
+    end
+    local installed = {}
+    for _, s in ipairs(staged) do
+        local dest = windower.addon_path .. s.local_path
+        os.remove(dest)
+        local ok_install = os.rename(s.tmp, dest)
+        if not ok_install then
+            -- Rename can fail across odd paths; fall back to copy.
+            ok_install = copy_file(s.tmp, dest)
+            if ok_install then os.remove(s.tmp) end
+        end
+        if ok_install and s.local_path:match('%.lua$')
+            and not loadfile(dest) then
+            ok_install = false
+        end
+        if not ok_install then
+            installed[#installed + 1] = s
+            rollback(installed)
+            chat(167, 'update aborted: could not install '
+                .. s.local_path
+                .. ' - previous version restored from .bak. '
+                .. 'Will retry next load.')
+            done(false)
+            return
+        end
+        installed[#installed + 1] = s
     end
 
-    done()
+    done(true)
     chat(158, 'updated to v' .. remote_version .. ', reloading...')
     windower.send_command('lua reload ' .. cfg.reload_name)
 end

@@ -26,7 +26,8 @@ shake out bugs. Site:
    `Windower/addons/`, so the Lua files sit directly in
    `Windower/addons/battlecoach/` — not nested in a second
    `battlecoach/battlecoach/` folder. After this first install
-   the addon auto-updates itself from GitHub (Lua only; your
+   the addon auto-updates itself from GitHub, and the upload
+   helper updates itself too (see Auto-update below; your
    settings, config and fight data are never touched).
 4. **Config:** copy `upload_config.example.json` (in the
    `battlecoach` folder) to `data/upload_config.json` inside
@@ -35,7 +36,8 @@ shake out bugs. Site:
    and `url` to the receiver URL John gives you with the key
    (the Join Beta tab's config-template download has it
    pre-filled). Keep that file private — never commit or
-   share it. Without a key/config the addon still works
+   share it. Optional: set `helper_auto_update` to `false`
+   there if you don't want the upload helper updating itself. Without a key/config the addon still works
    locally; it just can't upload.
 5. **Load it in game:** `//lua load battlecoach`
    Then turn auto-upload on once with
@@ -150,7 +152,7 @@ The full report and timeline are also saved to
 | `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
 | `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
 | `//coach skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//coach skin` toggles |
-| `//coach feature <name> on` / `off` / `list` | Feature toggles (all default on, saved): `bosshp`, `mechanics`, `bestkill`, `partyuptime`, `wseff`, `deathrecap` |
+| `//coach feature <name> on` / `off` / `list` | Feature toggles (all default on, saved): `bosshp`, `mechanics`, `bestkill`, `partyuptime`, `wseff`, `deathrecap`, `parse` |
 | `//coach font <8-20>` | Panel font size (saved, panel resizes; bare shows current) |
 | `//coach reset` | Clear the current fight |
 | `//coach help` | Command list |
@@ -203,7 +205,7 @@ solid navy with the frame - no warnings, nothing breaks.
 
 ## Feature toggles
 
-Each v1.9 analysis feature can be turned off on its own
+Each analysis feature can be turned off on its own
 (all default on, choices saved):
 
 `//coach feature list`, then e.g. `//coach feature bosshp off`.
@@ -214,8 +216,14 @@ Each v1.9 analysis feature can be turned off on its own
 - `partyuptime` - party buff/debuff uptime sampling
 - `wseff` - WS efficiency (panel/report/WS tab)
 - `deathrecap` - last-15s death recap
+- `parse` - Parse stats per player (accuracy/crit, multi-attack,
+  per-ability WS/JA/spell, enfeeble land/resist, defense);
+  `//coach feature parse off` stops collecting them, and the
+  Parse tab then shows as off for that fight
 
-Jobs: every fight/EP session captures job/subjob/level for you and your party (party jobs from the 0x0DD/0x0DF packets, same-zone members). fight.json carries `self_job`, `jobs` by player and per-party-member job fields; uploaded meta carries your job + party jobs, so the charts list shows character job and can filter/sort/group by job.
+Jobs: every fight/EP session records job/subjob/level for you
+and your same-zone party members, so the charts list shows each
+character's job and can filter/sort/group by job.
 
 Panel size: `//coach font 14` (8-20, saved; panel resizes).
 
@@ -228,7 +236,7 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.11.0. Author: Bruno.
+Version 1.12.0. Author: Bruno.
 
 ## Auto-upload to checklist charts
 
@@ -236,17 +244,28 @@ With auto-upload turned on (`//coach upload auto on`; it is
 off on a fresh install until your key is configured), important
 fights upload themselves to the checklist compare charts
 page when they end, so Aminon kills are just there to graph and
-compare - no file hunting. Auto-upload covers named bosses
+compare - no file hunting. Auto-upload needs the fight to last
+at least 45 seconds; shorter fights stay local unless you force
+them with `//coach upload`. Auto-upload covers named bosses
 (Sortie, Odyssey, Dynamis Divergence, Geas Fete, Limbus)
 and arena content (Omen, High Tier BF, Ambuscade, Master Trials); EP/trash chains stay
 local. Categories auto-detect from boss name + zone, or tag one
 yourself with `//coach category sortie` (clear with
 `//coach category auto`; tagged fights auto-upload).
-HTMB/Ambuscade difficulty is not exposed by the client, so tag it with
-`//coach diff d` (ve/e/n/d/vd) before entering - it sticks
-across runs until `//coach diff off`, shows on the panel and
-report, and the charts/beta site show a [D] badge with a
-difficulty filter (best-kill compare matches difficulty too).
+HTMB/Ambuscade difficulty is auto-detected on entry: the game
+prints "Current difficulty level: Very difficult." in chat (and
+sends it in the entry packet), and the addon tags the fight and
+announces it. Manual override still works - `//coach diff d`
+(ve/e/n/d/vd) sticks across runs until `//coach diff off`,
+shows on the panel and report, and the charts/beta site show a
+[D] badge with a difficulty filter (best-kill compare matches
+difficulty too). If a fight starts untagged (Ambuscade entry
+wording is unconfirmed), the addon prompts once per fight -
+`//coach diff prompt off` silences it, and
+`//coach diff clearzone on` clears the sticky tag when you zone
+out of the arena. Tagging right after a kill also retags that
+fight, so `//coach diff vd` then `//coach upload` fixes a log
+that went up untagged.
 `//coach upload` forces any last fight up regardless,
 `//coach upload auto off` stops auto-upload, and
 `//coach upload status` shows the last result. On the charts
@@ -274,10 +293,45 @@ not grow forever - queued fights are never pruned.
 BattleCoach updates itself from GitHub
 (`darthjohnboy/battlecoach`): a daily check runs about 15 seconds
 after load, and `//coach update` checks right away
-(`//coach update auto off` stops the daily check). Only the Lua
-files update - your settings, upload config/key, fight data and
-the upload helper are never touched. When a newer version lands,
-the addon reloads itself.
+(`//coach update auto off` stops the daily check). Your
+settings, upload config/key and fight data are never touched.
+When a newer version lands, the addon reloads itself.
+
+The upload helper (`Upload-BattleCoach.ps1`) updates itself
+separately: at most once a day, before uploading, it checks
+GitHub for a newer helper, verifies the download, keeps the old
+one as `Upload-BattleCoach.ps1.bak`, and restarts itself once
+with the new version. If anything about the update fails -
+offline, bad download, anything - it just uploads with the
+current helper instead; an update problem never blocks an
+upload. Don't want that? Set `"helper_auto_update": false` in
+`data/upload_config.json` and update the helper by hand from
+GitHub. One catch: helpers older than 1.12.0 can't self-update,
+so getting to 1.12.0 is still a manual download - after that it
+looks after itself.
+
+## Privacy - who shows up in uploaded logs
+
+Uploaded fights are **public**: anyone can view them on the
+site, no account or key needed. A log shows everyone who was in
+the party/alliance for that fight - character names, jobs, and
+their damage, healing, buffs and deaths - not just the person
+who uploaded it. Trusts and pets show up too. If you group with
+someone who has auto-upload on, assume the fight will be posted.
+
+Don't want a fight posted? Ask the uploader not to upload it
+(`//coach upload auto off` stops their auto-uploads), or don't
+group for content you know gets uploaded. Honestly, there is no
+in-game switch that hides you from someone else's log - the
+addon records the whole party, and only the uploader controls
+whether it goes up.
+
+Want a log that involves you removed? Ask John (Darthjohnboy)
+in game, on Discord or on FFXIAH, with the target and roughly
+when it happened. John and Stoutheart are the delete admins -
+they can delete any log - and removal requests are handled
+within 7 days. Your own upload key can't delete logs (that's
+deliberate, so a leaked key can't wipe the board); ask John.
 
 ## Credits
 

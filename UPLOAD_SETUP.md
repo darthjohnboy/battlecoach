@@ -17,8 +17,8 @@ surgery only you can do.
    `battlecoach` folder in `Windower/addons/`, files directly
    in `Windower/addons/battlecoach/` — not nested in a second
    `battlecoach/` folder. After this first install it
-   auto-updates from GitHub (Lua only; settings/config/data
-   are never touched).
+   auto-updates from GitHub, and the upload helper updates
+   itself too (settings/config/data are never touched).
 3. Copy `upload_config.example.json` (in the `battlecoach`
    folder) to `data/upload_config.json` in that same folder
    and edit it:
@@ -29,6 +29,12 @@ surgery only you can do.
      (the site's Join Beta tab,
      <https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>,
      has a config-template download with it pre-filled)
+   - `helper_auto_update` — leave `true` to let the upload
+     helper update itself from GitHub (checked at most once a
+     day, old copy kept as `Upload-BattleCoach.ps1.bak`, and a
+     failed update never blocks an upload); set `false` to
+     update the helper by hand instead. Helpers older than
+     1.12.0 can't self-update, so that first step is manual.
    - `xichecklist_config` — leave `""` unless John tells you
      otherwise (it lets the helper read the key from an
      XIchecklist config instead)
@@ -61,6 +67,22 @@ queued fights are never pruned. Receiver limits: 30 accepted
 uploads per player per day, and retention keeps the newest
 200 fights total (max 50 per player).
 
+Difficulty (HTMB/Ambuscade) is auto-detected on entry from the
+game's "Current difficulty level: ..." chat line / entry packet
+and announced in chat. Manual override: `//coach diff
+ve|e|n|d|vd` sticks until `//coach diff off` and retags the
+current/last fight. Untagged fights prompt once
+(`//coach diff prompt off` silences; Ambuscade entry wording is
+unconfirmed, so the prompt is the fallback there).
+
+Privacy, in short: uploaded fights are public and show the
+whole party (names, jobs, damage/healing), not just the
+uploader. There is no switch that hides you from someone
+else's log - ask the uploader not to post it, or don't group
+for uploaded content. To get a log involving you removed, ask
+John (Darthjohnboy); John and Stoutheart can delete any log,
+and requests are handled within 7 days.
+
 Fight doesn't show up? Was it boss/arena, 45s+, auto-upload
 on? Force it with `//coach upload`. Check the config is at
 `addons/battlecoach/data/upload_config.json` with the real key
@@ -80,7 +102,8 @@ the ffxi-achievement-compare site repo).
 
 ### One-time / per-release update
 
-1. **Before redeploying v1.11.0:** in the Apps Script project,
+1. **Before redeploying v1.11.0** (skip if the `DELETE_KEY_*`
+   properties below already exist): in the Apps Script project,
    Project Settings -> Script Properties, add
    `DELETE_KEY_Darthjohnboy` and `DELETE_KEY_Stoutheart` with
    **new random values that are NOT copies of the upload keys**

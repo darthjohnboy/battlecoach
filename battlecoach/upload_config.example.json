@@ -1,1 +1,7 @@
-{"key":"PASTE-YOUR-KEY-HERE","player":"YourCharacterName","url":"https://script.google.com/macros/s/RECEIVER-NOT-SET/exec","xichecklist_config":""}
+{
+  "key": "PASTE-YOUR-KEY-HERE",
+  "player": "YourCharacterName",
+  "url": "https://script.google.com/macros/s/RECEIVER-NOT-SET/exec",
+  "xichecklist_config": "",
+  "helper_auto_update": true
+}

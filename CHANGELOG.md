@@ -1,3 +1,60 @@
+# Changelog
+
+## 1.12.0
+
+- Upload helper self-update: `Upload-BattleCoach.ps1` checks
+  GitHub at most once a day for a newer helper version,
+  verifies the download (version marker, size, parses as
+  PowerShell), keeps the old script as
+  `Upload-BattleCoach.ps1.bak`, restarts itself once and carries
+  on uploading. Any update failure just uploads with the
+  current helper - it never blocks an upload. Opt out with
+  `"helper_auto_update": false` in `data/upload_config.json`.
+  Helpers older than 1.12.0 can't self-update, so that first
+  step up is still a manual download.
+- Docs/site consistency pass: auto-upload threshold is 45s in
+  code and docs alike (the dead `upload_min_secs` setting is
+  gone), Parse toggle (`//coach feature parse on|off`, default
+  on) listed with the other feature toggles.
+- Privacy note in the README and on the site (About / Privacy,
+  footer, charts): uploaded logs are public and show the whole
+  party (names/jobs/damage), removal requests go to John
+  (Darthjohnboy), delete admins are John + Stoutheart, removal
+  within 7 days, and there is no switch that hides you from
+  someone else's log.
+- Difficulty auto-detect (John was right - it IS stated on
+  entry): the exact "Current difficulty level: Very difficult."
+  chat line, the Walk of Echoes "Entering ...: Very Easy." line,
+  and the 0x005C entry packet now tag HTMB fights automatically
+  and announce in chat. The old loose substring matcher (which
+  could false-tag from player chat) is gone. Manual
+  `//coach diff` remains the override; untagged HTMB/Ambuscade
+  fights prompt once (`//coach diff prompt off` silences,
+  `//coach diff clearzone on` clears the sticky tag on zoning
+  out). Ambuscade entry wording is unconfirmed - the prompt is
+  the fallback there.
+- Updater robustness: downloads are verified (non-empty, parses,
+  version marker matches) before anything is swapped, every file
+  is backed up to `.bak` first, any failure rolls everything
+  back and retries on next load instead of waiting a day.
+- Reloading mid-fight no longer loses the fight: a snapshot is
+  saved every 10s and restored on load if under 10 minutes old
+  (`//coach reset` discards it).
+- Existing installs get a one-time notice listing the noise
+  toggles (live alerts / auto report / AoE / auto-upload) with
+  their commands; nothing is changed for you.
+- Party jobs are rebuilt from the current party at fight start,
+  so stale names from earlier groups no longer ride along.
+- Footer buttons fixed: [Graph] had a ~9px click zone and every
+  button sat right of its label; click zones now derive from
+  the rendered footer text in both skins.
+- Receiver (needs the Code.gs redeploy to go live): fight list
+  is cached and invalidated on upload/delete, and the list now
+  returns everything retention keeps (200 total / 50 per player,
+  was capped at 100). Unauthenticated `askpending` returns only
+  a count - no ids, players or timestamps - and player keys are
+  accepted in POST bodies only, never in URLs.
+
 ## 1.11.0
 
 Beta-hardening release: the P0 fixes from the pre-beta audit.
@@ -225,8 +282,6 @@ Beta-hardening release: the P0 fixes from the pre-beta audit.
 
 ## 1.3.2
 - AoE recalibrated from screenshots: wider FOV 85 / cam 6 / pitch 24 (ring was ~1.6x too wide), camera heading no longer swings when running toward camera, off-screen arc dots clamp to screen edge so ring is always partly visible, denser 96 dots + white center marker. Old calibration auto-reset once.
-
-# Changelog
 
 ## 1.3.1
 - AoE ring anchored to a world-coordinate snapshot of its center; camera heading tracked separately from character heading (slow auto-follow ease), so the ring no longer moves/swings with you when you turn or run.

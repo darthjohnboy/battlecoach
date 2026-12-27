@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.11.0
+BattleCoach v1.12.0
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -19,7 +19,10 @@ Commands:
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
   //coach category <name|auto|list>  tag category (auto = detect)
-  //coach diff <ve|e|n|d|vd|off>  HTMB/Ambuscade difficulty tag (sticky)
+  //coach diff <ve|e|n|d|vd|off>  HTMB/Ambuscade difficulty tag (sticky;
+                               auto-detected on entry when the game states it)
+  //coach diff prompt on|off   untagged-difficulty prompt at fight start
+  //coach diff clearzone on|off  clear sticky tag leaving an HTMB/Ambuscade arena
   //coach ep start|stop|status  Exemplar session aggregate
   //coach update [check|auto on|off]  GitHub auto-update
   //coach skin [xi|plain]  panel skin (bare = toggle, default xi)
@@ -30,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.11.0'
+_addon.version = '1.12.0'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -45,14 +48,37 @@ if not _has_packets then packets = nil end
 -- saved settings, so existing users keep their choices. AoE ring
 -- and auto-upload start off (ring is approximate; upload needs a
 -- key configured first); live alerts + auto report start on.
+-- Existing install? A saved settings file predating this load.
+-- Fresh installs get quiet defaults (AoE/auto-upload off) and no
+-- one-time noise-toggle notice; existing installs get it once.
+local had_saved_settings = false
+do
+    local base = windower.addon_path or ''
+    local fh = io.open(base .. 'data/settings.xml', 'r')
+    if fh then fh:close(); had_saved_settings = true end
+    if not had_saved_settings and windower.get_dir then
+        local ok, list = pcall(windower.get_dir, base .. 'data')
+        if ok and type(list) == 'table' then
+            for k, v in pairs(list) do
+                local name = type(v) == 'string' and v
+                    or (type(k) == 'string' and k or '')
+                if name:match('^settings.*%.xml$') then
+                    had_saved_settings = true
+                end
+            end
+        end
+    end
+end
 local defaults = {
     visible = true,
     auto_report = true,
     upload_auto = false,
-    upload_min_secs = 45,
     prune_days = 5, -- delete uploaded (_sent) fights older than this; 0 = keep
     category = '', -- manual tag; '' = auto-detect
     difficulty = '', -- HTMB/Ambuscade tag VE/E/N/D/VD; '' = untagged
+    diff_prompt = true, -- prompt once/fight if HTMB/Ambuscade untagged
+    diff_clear_on_zone = false, -- opt-in: clear sticky leaving arena
+    noise_notice_seen = false, -- one-time toggle notice (existing installs)
     live = true,
     skin = 'xi', -- 'xi' FFXI-window look | 'plain' original
     features = {bosshp = true, mechanics = true, bestkill = true,
@@ -225,6 +251,100 @@ local function chat(msg)
     windower.add_to_chat(207, 'BattleCoach: ' .. msg)
 end
 
+-- Live-fight snapshot: an auto-update reload (or any reload) mid-
+-- fight must not lose the fight. The active fight table is plain
+-- data, so it is serialized to data/live_fight_snapshot.lua every
+-- ~10s while fighting and on unload, and restored on load when
+-- fresh (<10 min). Cleared when the fight ends or is reset.
+local snapshot_path = (windower.addon_path or '')
+    .. 'data/live_fight_snapshot.lua'
+local last_snapshot_at = 0
+local function serialize_value(v, depth, out)
+    local tv = type(v)
+    if tv == 'number' then
+        if v ~= v or v == math.huge or v == -math.huge then
+            out[#out + 1] = '0'
+        else out[#out + 1] = tostring(v) end
+    elseif tv == 'string' then
+        out[#out + 1] = string.format('%q', v)
+    elseif tv == 'boolean' then
+        out[#out + 1] = tostring(v)
+    elseif tv == 'table' and depth < 12 then
+        out[#out + 1] = '{'
+        for k, val in pairs(v) do
+            local tk = type(k)
+            if tk == 'number' or tk == 'string' then
+                out[#out + 1] = '['
+                serialize_value(k, depth + 1, out)
+                out[#out + 1] = ']='
+                serialize_value(val, depth + 1, out)
+                out[#out + 1] = ','
+            end
+        end
+        out[#out + 1] = '}'
+    else
+        out[#out + 1] = 'nil'
+    end
+end
+local function persist_fight_snapshot()
+    if not F or not F.active then return false end
+    local out = {'return {saved_at=', tostring(os.time()),
+                 ',fight='}
+    serialize_value(F, 0, out)
+    out[#out + 1] = '}\n'
+    pcall(function()
+        if windower.create_dir then
+            windower.create_dir((windower.addon_path or '')
+                .. 'data')
+        end
+    end)
+    local fh = io.open(snapshot_path, 'w')
+    if not fh then return false end
+    fh:write(table.concat(out))
+    fh:close()
+    last_snapshot_at = os.time()
+    return true
+end
+local function clear_fight_snapshot()
+    os.remove(snapshot_path)
+end
+local function restore_fight_snapshot()
+    local fh = io.open(snapshot_path, 'r')
+    if not fh then return false end
+    local body = fh:read('*a') or ''
+    fh:close()
+    local chunk = loadstring and loadstring(body)
+    if not chunk then clear_fight_snapshot() return false end
+    if setfenv then setfenv(chunk, {}) end
+    local ok, snap = pcall(chunk)
+    local now = os.time()
+    if not ok or type(snap) ~= 'table'
+        or type(snap.fight) ~= 'table'
+        or not snap.fight.active
+        or type(snap.saved_at) ~= 'number'
+        or now - snap.saved_at >= 600
+        or snap.saved_at > now + 60
+        or type(snap.fight.start) ~= 'number' then
+        clear_fight_snapshot()
+        return false
+    end
+    local restored = new_fight(snap.fight.start)
+    for k, v in pairs(snap.fight) do restored[k] = v end
+    restored.active = true
+    restored.ended = nil
+    -- Grace period: do not quiet-end on the first sample just
+    -- because the reload took a while. Duration still ends at
+    -- last_action if no more combat happens.
+    restored.last_combat = now
+    F = restored
+    chat('restored live fight'
+        .. (F.target_name and (' vs ' .. F.target_name) or '')
+        .. ' after reload (snapshot '
+        .. math.max(0, now - snap.saved_at)
+        .. 's old). //coach reset to discard it.')
+    return true
+end
+
 -- v1.2 live coaching: chat alert + flashing panel banner,
 -- per-trigger cooldowns so it coaches instead of spamming.
 local log_event -- forward (defined below)
@@ -394,6 +514,44 @@ local function is_tanking(f, dur)
     return on_me >= 60
 end
 
+-- Prune cached party jobs to the CURRENT party/alliance. Entries
+-- learned from people who have since left (previous party, other
+-- content) must not leak into the next fight's jobs map. Called
+-- at fight start; jobs learned DURING the fight are kept (the
+-- 0x0DD/0x0DF handler adds them and capture_jobs picks them up).
+-- If the party cannot be read at all, keep everything (unknown
+-- is not the same as empty).
+local function rebuild_party_jobs()
+    local ok, party = pcall(windower.ffxi.get_party)
+    if not ok or type(party) ~= 'table' then return end
+    local ids, names, seen = {}, {}, 0
+    local function scan(tbl)
+        for _, m in pairs(tbl) do
+            if type(m) == 'table' then
+                if m.name or m.mob then
+                    seen = seen + 1
+                    if m.name then names[m.name] = true end
+                    if m.mob and m.mob.id then
+                        ids[m.mob.id] = true
+                    end
+                else scan(m) end
+            end
+        end
+    end
+    scan(party)
+    local me = self_job_info()
+    if me and me.name then names[me.name] = true seen = seen + 1 end
+    if seen == 0 then return end
+    for id, info in pairs(party_jobs) do
+        if not ids[id] and not (info.name and names[info.name]) then
+            party_jobs[id] = nil
+        end
+    end
+    for name in pairs(party_jobs_by_name) do
+        if not names[name] then party_jobs_by_name[name] = nil end
+    end
+end
+
 -- Refresh jobs map (name -> info) + self_job on a fight/session
 -- table, and stamp job fields onto its party buckets.
 local function capture_jobs(store)
@@ -445,7 +603,67 @@ local function capture_jobs(store)
         end
     end
 end
+-- Difficulty detection (verified signals, no guessing from mob
+-- stats): the game states the battlefield difficulty on entry.
+-- Chat: exact system line "Current difficulty level: Very
+-- difficult." (sentence case; title-case variants on the WoE
+-- HTBF entry line "Entering <star>A Stygian Pact: Very Easy.").
+-- Packet 0x005C GP_SERV_COMMAND_PENDINGNUM is authoritative:
+-- 8x int32 from offset 0x04; num[0]=2 standard HTBF entry with
+-- difficulty int32 at 0x0C (1=VD 2=D 3=N 4=E 5=VE, 0=BCNM,
+-- >5 unrelated e.g. Sortie 0xFF); num[0]=1 or 4 is the pre-entry
+-- WoE form, held until the Entering line / fight start.
+-- (Community addon SQLCommit/LootScope tracker.lua; SE known-
+-- issues Nov 2013 confirms the party difficulty message.)
+local DIFF_BY_PACKET = {[1]='VD', [2]='D', [3]='N', [4]='E',
+    [5]='VE'}
+local DIFF_BY_CHAT = {['Very difficult']='VD', ['Difficult']='D',
+    ['Normal']='N', ['Easy']='E', ['Very easy']='VE',
+    ['Very Difficult']='VD', ['Very Easy']='VE'}
+local pending_woe_difficulty = nil -- {code=, at=} from 0x005C 1/4
+local canon_difficulty, difficulty_label -- defined with diff tag below
+local function apply_detected_difficulty(code, source)
+    if not code then return end
+    local changed = canon_difficulty(settings.difficulty) ~= code
+    settings.difficulty = code
+    if F and F.active then F.difficulty = code end
+    pcall(function() settings:save() end)
+    if changed then
+        chat('difficulty detected: ' .. code .. ' - '
+            .. (difficulty_label(code) or code)
+            .. ' (' .. source .. '; //coach diff off to clear)')
+    end
+end
+local function u32le(data, offset) -- offset is 0-based
+    local a, b, c, d = data:byte(offset + 1, offset + 4)
+    if not d then return nil end
+    return a + b * 256 + c * 65536 + d * 16777216
+end
+local function handle_pending_num(data)
+    if type(data) ~= 'string' or #data < 36 then return end
+    local num0 = u32le(data, 0x04)
+    local diff = u32le(data, 0x0C)
+    if num0 == 1 or num0 == 4 then
+        if DIFF_BY_PACKET[diff] then
+            pending_woe_difficulty = {
+                code = DIFF_BY_PACKET[diff], at = os.time()}
+        end
+        return
+    end
+    if num0 ~= 2 then return end
+    if DIFF_BY_PACKET[diff] then
+        pending_woe_difficulty = nil
+        apply_detected_difficulty(DIFF_BY_PACKET[diff],
+            'battlefield entry')
+    end
+    -- diff 0 = BCNM (no difficulty), >5 = unrelated: ignore both.
+end
+
 windower.register_event('incoming chunk', function(id, data)
+    if id == 0x005C then
+        handle_pending_num(data)
+        return
+    end
     if id == 0x076 then
         parse_party_buff_packet(data)
         return
@@ -1368,24 +1586,25 @@ local function canon_category(name)
     end
     return nil
 end
--- v1.10.6/7 HTMB + Ambuscade difficulty: the client does not expose the chosen
--- battlefield difficulty (no mob level, no entry chat line), so
--- it is a sticky manual tag: //coach diff d before entering (or
--- during / right after the fight - it retags the current/last
--- fight for re-upload). Sticky so farming the same HTMB does not
--- need retyping; panel + report show it, //coach diff off clears.
--- Only exported on High Tier BF / Ambuscade fights.
+-- v1.10.6/7 HTMB + Ambuscade difficulty: sticky manual tag
+-- (//coach diff d; retags current/last fight for re-upload),
+-- auto-detected on entry from the exact system chat line /
+-- 0x005C packet when the game states it (see detection block
+-- above). Manual tag remains the override; an untagged HTMB/
+-- Ambuscade fight prompts once at start as fallback. Panel +
+-- report show it, //coach diff off clears. Only exported on
+-- High Tier BF / Ambuscade fights.
 local DIFF_LABEL = {VE='Very Easy', E='Easy', N='Normal',
     D='Difficult', VD='Very Difficult'}
 local DIFF_ALIAS = {ve='VE', veryeasy='VE', e='E', easy='E',
     n='N', normal='N', d='D', difficult='D', hard='D',
     vd='VD', verydifficult='VD'}
-local function canon_difficulty(name)
+canon_difficulty = function(name)
     if not name then return nil end
     local k = tostring(name):lower():gsub('[^%a]+','')
     return DIFF_ALIAS[k]
 end
-local function difficulty_label(code)
+difficulty_label = function(code)
     return code and DIFF_LABEL[code] or nil
 end
 -- Stamp f from the sticky tag (current fight at start, or a
@@ -1629,7 +1848,14 @@ local function start_fight(target_id)
     F.target_id = target_id
     F.target_name = target_id and mob_name(target_id) or nil
     F.zone_id, F.zone = current_zone()
+    if pending_woe_difficulty
+        and os.time() - pending_woe_difficulty.at < 300 then
+        apply_detected_difficulty(pending_woe_difficulty.code,
+            'battlefield entry')
+    end
+    pending_woe_difficulty = nil
     stamp_difficulty(F)
+    rebuild_party_jobs()
     capture_jobs(F)
     if target_id and is_enemy(target_id) then
         F.mobs[target_id] = true
@@ -1638,6 +1864,24 @@ local function start_fight(target_id)
     log_event('fight start' ..
         (F.target_name and (' vs ' .. F.target_name) or ''))
     boss_hp_note(target_id)
+    -- Fallback only: entry detection normally tags HTMB/
+    -- Ambuscade before the fight starts. If still untagged in
+    -- one of those categories/zones, prompt once for this fight.
+    if not F.difficulty and settings.diff_prompt ~= false
+        and not F.diff_prompted then
+        local cat = classify_fight(F)
+        local zcat = zone_category((F.zone or ''):lower())
+        if cat == 'High Tier BF' or cat == 'Ambuscade'
+            or zcat == 'High Tier BF' or zcat == 'Ambuscade' then
+            F.diff_prompted = true
+            chat('difficulty untagged for this '
+                .. ((cat == 'Ambuscade' or zcat == 'Ambuscade')
+                    and 'Ambuscade' or 'HTMB')
+                .. ' fight - tag it: //coach diff ve|e|n|d|vd'
+                .. ' (sticky; //coach diff prompt off to silence)')
+        end
+    end
+    persist_fight_snapshot()
 end
 
 -- Callers must have verified involvement (see mob_involved);
@@ -2144,8 +2388,8 @@ local function queue_upload(f, force)
             return false, f.category ..
                 ' fight not auto-uploaded (//coach upload forces it)'
         end
-        if dur < 20 then
-            return false, 'fight under 20s, not uploaded ' ..
+        if dur < 45 then
+            return false, 'fight under 45s, not uploaded ' ..
                 '(//coach upload forces it)'
         end
     end
@@ -2191,7 +2435,7 @@ local function upload_status()
     if not fh then
         return 'no upload yet (auto ' ..
             (settings.upload_auto and 'on' or 'off') .. ', min ' ..
-            tostring(settings.upload_min_secs or 45) .. 's)'
+            '45s)'
     end
     local line = fh:read('*l') or ''
     fh:close()
@@ -2244,6 +2488,7 @@ local function end_fight(reason)
         chat('fight logged. //coach report')
     end
     F = new_fight()
+    clear_fight_snapshot()
 end
 
 -- v1.7 Exemplar session: EP is trash chains, so aggregate the
@@ -2306,6 +2551,7 @@ local function ep_start()
           sample_secs = 0, last_sample = 0, jobs = {},
           ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
           self_job = nil, zone = zname, zone_id = zid}
+    rebuild_party_jobs()
     capture_jobs(EP)
     chat('EP session started' ..
         (zname and (' in ' .. zname) or '') ..
@@ -3214,24 +3460,35 @@ windower.register_event('action message',
 windower.register_event('incoming text', function(original)
     if not original then return end
     local line = original:gsub('\30.', ''):gsub('\31.', '')
-    -- Opportunistic HTMB auto-detect: if a system line ever names
-    -- the battlefield difficulty, take it (manual tag still wins
-    -- if set after). Restricted to lines mentioning difficulty/
-    -- battlefield so player chat cannot false-tag a fight.
-    local low = line:lower()
-    if (low:find('difficulty', 1, true)
-        or low:find('battlefield', 1, true)) then
-        local code = low:find('very difficult', 1, true) and 'VD'
-            or low:find('very easy', 1, true) and 'VE'
-            or low:find('difficult', 1, true) and 'D'
-            or low:find('normal', 1, true) and 'N'
-            or low:find('easy', 1, true) and 'E' or nil
-        if code then
-            settings.difficulty = code
-            if F.active then F.difficulty = code end
-            pcall(function() settings:save() end)
-            chat('difficulty detected: ' .. code .. ' - ' ..
-                difficulty_label(code))
+    -- HTMB/Ambuscade difficulty auto-detect from the exact
+    -- system lines the game prints on entry (verified wording;
+    -- anchored so player chat quoting the phrase cannot tag a
+    -- fight). An optional leading timestamp is allowed.
+    --   "Current difficulty level: Very difficult."
+    --   "Entering <star>A Stygian Pact: Very Easy." (WoE HTBF)
+    local stripped = line:gsub('^%[%d+:%d%d:%d%d%]%s*', '')
+        :gsub('^%d+:%d%d:%d%d%s+', '')
+    local diff_text = stripped:match(
+        '^Current difficulty level: (.+)%.%s*$')
+    if diff_text and DIFF_BY_CHAT[diff_text] then
+        pending_woe_difficulty = nil
+        apply_detected_difficulty(DIFF_BY_CHAT[diff_text],
+            'entry message')
+    else
+        local entering = stripped:match('^Entering (.+)%.%s*$')
+        if entering and (entering:byte(1) or 0) > 127 then
+            local clean = entering:gsub('[^ -~]', '')
+            local _, woe_diff = clean:match('^(.+):%s*(.+)$')
+            local code = woe_diff and DIFF_BY_CHAT[woe_diff]
+            -- 0x005C pre-entry packet overrides the chat text.
+            if pending_woe_difficulty
+                and os.time() - pending_woe_difficulty.at < 300 then
+                code = pending_woe_difficulty.code
+            end
+            pending_woe_difficulty = nil
+            if code then
+                apply_detected_difficulty(code, 'entry message')
+            end
         end
     end
     if not EP then return end
@@ -3354,6 +3611,9 @@ local function sample()
     F.last_sample = now
     if dt <= 0 then return end
     F.sample_secs = F.sample_secs + dt
+    if now - last_snapshot_at >= 10 then
+        persist_fight_snapshot()
+    end
     boss_hp_note(F.target_id)
 
     local me = windower.ffxi.get_player()
@@ -3678,11 +3938,79 @@ local function wrap2(t, n)
     if not cut or cut < 10 then cut = n end
     return {t:sub(1, cut - 1), '  ' .. trunc(t:sub(cut + 1), n - 2)}
 end
+-- Footer layout is defined ONCE here: the rendered text and the
+-- click zones both derive from these items, so they cannot drift
+-- apart (the old hand-tuned fractions gave [Graph] a 2%-wide zone
+-- and shifted every button right of its label). The footer is the
+-- longest panel line, so its rendered width is the text extents
+-- width; zones are fractions of that width from per-character
+-- relative widths for the active skin's font (proportional fonts:
+-- 'i'/'l' narrow, caps/brackets wider). Space gaps split evenly
+-- between neighbouring buttons.
+local function footer_items()
+    return {
+        {key = 'report', label = '[Report]'},
+        {key = 'log', label = '[Log]'},
+        {key = 'auto', label = '[Auto:'
+            .. (settings.auto_report and 'ON' or 'OFF') .. ']'},
+        {key = 'live', label = '[Live:'
+            .. (settings.live and 'ON' or 'OFF') .. ']'},
+        {key = 'aoe', label = '[AoE:'
+            .. (settings.aoe and 'ON' or 'OFF') .. ']'},
+        {key = 'graph', label = '[Graph]'},
+        {key = 'feat', label = '[Feat]'},
+        {key = 'hide', label = '[Hide]'},
+    }
+end
+local FOOTER_CHAR_W = {
+    plain = {default = 0.52, upper = 0.64, space = 0.25,
+        narrow = 0.26, wide = 0.84, bracket = 0.30, colon = 0.28},
+    xi = {default = 0.46, upper = 0.61, space = 0.25,
+        narrow = 0.25, wide = 0.78, bracket = 0.33, colon = 0.28},
+}
+local function footer_text_width(text, skin_name)
+    local w = FOOTER_CHAR_W[skin_name] or FOOTER_CHAR_W.xi
+    local total = 0
+    for i = 1, #text do
+        local ch = text:sub(i, i)
+        if ch == ' ' then total = total + w.space
+        elseif ch == '[' or ch == ']' then
+            total = total + w.bracket
+        elseif ch == ':' then total = total + w.colon
+        elseif ch:match('[ilI%.,]') then
+            total = total + w.narrow
+        elseif ch:match('[mwMW]') then total = total + w.wide
+        elseif ch:match('%u') then total = total + w.upper
+        else total = total + w.default end
+    end
+    return total
+end
+-- Returns items with x0/x1 as fractions of the footer text width.
+local function footer_zones()
+    local items = footer_items()
+    local skin_name = settings.skin or 'xi'
+    local gap = footer_text_width(' ', skin_name)
+    local total = gap * (#items - 1)
+    for _, it in ipairs(items) do
+        it.w = footer_text_width(it.label, skin_name)
+        total = total + it.w
+    end
+    local x = 0
+    for i, it in ipairs(items) do
+        local x0 = x - (i > 1 and gap / 2 or 0)
+        local x1 = x + it.w
+            + (i < #items and gap / 2 or 0)
+        it.x0, it.x1 = x0 / total, x1 / total
+        x = x + it.w + gap
+    end
+    return items
+end
 local function footer()
-    return C.btn .. '[Report] [Log] [Auto:' ..
-        (settings.auto_report and 'ON' or 'OFF') .. '] [Live:' ..
-        (settings.live and 'ON' or 'OFF') .. '] [AoE:' ..
-        (settings.aoe and 'ON' or 'OFF') .. '] [Graph] [Feat] [Hide]' .. C.white
+    local labels = {}
+    for _, it in ipairs(footer_items()) do
+        labels[#labels + 1] = it.label
+    end
+    return C.btn .. table.concat(labels, ' ') .. C.white
 end
 local function fight_lines(f, state, state_color)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
@@ -3836,39 +4164,49 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
         return false
     end
     if os.clock() - down.t > 0.6 or not inside then return false end
-    -- Button row is second-last line.
-    local line_h = (h + pad * 2) / math.max(1, panel_lines)
-    local row = math.floor((y - py) / line_h) + 1
+    -- Button row is second-last line. Text starts after the
+    -- padding; extents w/h are the TEXT size, so map clicks in
+    -- text coordinates, not whole-panel coordinates.
+    local line_h = h / math.max(1, panel_lines)
+    local row = math.floor((y - py - pad) / line_h) + 1
     if row ~= panel_lines - 1 then return false end
-    local frac = (x - px) / (w + pad * 2)
-    if frac < 0.19 then
+    local frac = (x - px - pad) / w
+    local clicked = nil
+    for _, it in ipairs(footer_zones()) do
+        if frac >= it.x0 and frac < it.x1 then
+            clicked = it.key
+            break
+        end
+    end
+    if not clicked then return false end
+    if clicked == 'report' then
         local f = F.active and F or last_fight
         if f then for _, l in ipairs(report_lines(f)) do chat(l) end
         else chat('no fight logged yet') end
-    elseif frac < 0.31 then
+    elseif clicked == 'log' then
         local f = F.active and F or last_fight
         if f and #f.events > 0 then
             local from = math.max(1, #f.events - 19)
             for i = from, #f.events do chat(f.events[i]) end
         else chat('no timeline yet') end
-    elseif frac < 0.51 then
+    elseif clicked == 'auto' then
         settings.auto_report = not settings.auto_report
         chat('auto report ' .. (settings.auto_report and 'on' or 'off'))
         save_pos()
-    elseif frac < 0.71 then
+    elseif clicked == 'live' then
         settings.live = not settings.live
         chat('live alerts ' .. (settings.live and 'on' or 'off'))
         save_pos()
-    elseif frac < 0.84 then
+    elseif clicked == 'aoe' then
         settings.aoe = not settings.aoe
         if aoe_mod and not settings.aoe then aoe_mod.clear() end
         chat('aoe tracker ' .. (settings.aoe and 'on' or 'off'))
         save_pos()
-    elseif frac < 0.86 then
+    elseif clicked == 'graph' then
         local f = F.active and F or last_fight
         local path = f and save_graph(f)
         chat(path and ('graph: ' .. path) or 'no fight/graph yet')
-    elseif frac < 0.95 then
+    elseif clicked == 'feat' then
         for _, l in ipairs(feature_list_lines()) do chat(l) end
     else
         settings.visible = false
@@ -3895,7 +4233,39 @@ windower.register_event('prerender', function()
     end
 end)
 
+-- Optional sticky-tag clearing: leaving an HTMB/Ambuscade arena
+-- zone for a non-arena zone clears the tag, so a stale VD cannot
+-- label the next content. Default OFF (conservative): farming
+-- the same battlefield re-enters the same arena, and entry
+-- detection re-tags anyway; opt in with //coach diff clearzone on.
+local last_zone_name = nil
+do
+    local _, zname = current_zone()
+    last_zone_name = zname
+end
+windower.register_event('zone change', function()
+    local _, zname = current_zone()
+    local prev = (last_zone_name or ''):lower()
+    local cur = (zname or ''):lower()
+    last_zone_name = zname
+    pending_woe_difficulty = nil
+    if settings.diff_clear_on_zone
+        and canon_difficulty(settings.difficulty) then
+        local prev_cat = zone_category(prev)
+        local cur_cat = zone_category(cur)
+        if (prev_cat == 'High Tier BF' or prev_cat == 'Ambuscade')
+            and cur_cat ~= 'High Tier BF'
+            and cur_cat ~= 'Ambuscade' then
+            settings.difficulty = ''
+            pcall(function() settings:save() end)
+            chat('difficulty tag cleared (left the arena; '
+                .. '//coach diff clearzone off to keep it sticky)')
+        end
+    end
+end)
+
 windower.register_event('unload', function()
+    persist_fight_snapshot()
     save_pos()
     skin_destroy_visuals()
 end)
@@ -3935,6 +4305,7 @@ windower.register_event('addon command', function(...)
         render()
     elseif cmd == 'reset' then
         F = new_fight(); last_fight = nil
+        clear_fight_snapshot()
         chat('cleared'); render()
     elseif cmd == 'report' then
         local f = F.active and F or last_fight
@@ -4080,13 +4451,29 @@ windower.register_event('addon command', function(...)
     elseif cmd == 'diff' or cmd == 'difficulty'
             or cmd == 'htmb' then
         local v = table.concat(args, ' ', 2):lower()
-        if v == '' or v == 'list' or v == 'status' then
+        if v == 'prompt on' or v == 'prompt off' then
+            settings.diff_prompt = (v == 'prompt on')
+            save_pos()
+            chat('difficulty prompt '
+                .. (settings.diff_prompt and 'on' or 'off')
+                .. ' (once per untagged HTMB/Ambuscade fight)')
+        elseif v == 'clearzone on' or v == 'clearzone off' then
+            settings.diff_clear_on_zone = (v == 'clearzone on')
+            save_pos()
+            chat('difficulty clear-on-zone-exit '
+                .. (settings.diff_clear_on_zone and 'on' or 'off')
+                .. ' (default off; sticky tag otherwise kept)')
+        elseif v == '' or v == 'list' or v == 'status' then
             local cur = canon_difficulty(settings.difficulty)
             chat('difficulty tag (HTMB/Ambuscade): ' ..
                 (cur and (cur .. ' - ' .. difficulty_label(cur))
                  or 'off') ..
                 ' | //coach diff ve|e|n|d|vd|off (sticky; ' ..
-                'retags current/last fight)')
+                'auto-detected on entry; retags current/last '
+                .. 'fight) | prompt '
+                .. (settings.diff_prompt ~= false and 'on' or 'off')
+                .. ' | clearzone '
+                .. (settings.diff_clear_on_zone and 'on' or 'off'))
         elseif v == 'off' or v == 'auto' or v == 'clear'
                 or v == 'none' then
             settings.difficulty = ''
@@ -4187,4 +4574,22 @@ updater_mod.init{repo = 'battlecoach', version = _addon.version,
 
 prune_sent() -- on load: clear old uploaded fights
 maybe_upload_notice() -- existing users: auto on, no key = tell them
+-- One-time noise-toggle notice for existing installs only.
+-- Settings are NOT changed; the flag persists so it shows once.
+if had_saved_settings and not settings.noise_notice_seen then
+    settings.noise_notice_seen = true
+    pcall(function() settings:save() end)
+    chat('noise toggles (one-time notice, nothing changed): '
+        .. 'live alerts=' .. (settings.live and 'on' or 'off')
+        .. ' //coach live on|off | auto report='
+        .. (settings.auto_report and 'on' or 'off')
+        .. ' //coach auto on|off | AoE tracker='
+        .. (settings.aoe and 'on' or 'off')
+        .. ' //coach aoe on|off | auto-upload='
+        .. (settings.upload_auto and 'on' or 'off')
+        .. ' //coach upload auto on|off')
+elseif not had_saved_settings then
+    settings.noise_notice_seen = true
+end
+restore_fight_snapshot() -- reload mid-fight keeps the fight
 render()
