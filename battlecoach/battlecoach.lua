@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.3
+BattleCoach v1.12.4
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.3'
+_addon.version = '1.12.4'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -521,6 +521,71 @@ local function parse_party_buff_packet(data)
     party_buff_cache = cache
 end
 local party_jobs_by_name = {}
+-- v1.12.4 perf: party cache. get_party() was scanned on EVERY
+-- action packet (friendly_ids + is_party_member inside is_enemy
+-- + pet_owner x3 per sub-action), x3 clients multibox. Cache
+-- member ids/names/pets once, refresh at most 1x/sec (the 1s
+-- sample tick naturally drives it), and invalidate on zone /
+-- party change. Packet handlers read the cache only.
+local party_cache = {at = -10, members = {}, ids = {},
+    names = {}, friendly = {}, pet_owner = {}}
+party_cache.refresh = function(force)
+    local now = os.clock()
+    if not force and now - party_cache.at < 1 then
+        return party_cache
+    end
+    party_cache.at = now
+    local members, ids, names, friendly, owners =
+        {}, {}, {}, {}, {}
+    local me = windower.ffxi.get_player()
+    if me and me.id then
+        friendly[me.id] = true
+        if me.pet_index then
+            local pet = get_mob_by_index_safe(me.pet_index)
+            if pet and pet.id then
+                friendly[pet.id] = true
+                owners[pet.id] = me.id
+            end
+        end
+    end
+    local ok, party = pcall(windower.ffxi.get_party)
+    if ok and type(party) == 'table' then
+        local function scan(tbl)
+            for _, m in pairs(tbl) do
+                if type(m) == 'table' then
+                    if m.name or m.mob then
+                        local mid = m.mob and m.mob.id
+                        members[#members + 1] =
+                            {name = m.name, id = mid,
+                             mob = m.mob, raw = m}
+                        if m.name then names[m.name] = true end
+                        if mid then
+                            ids[mid] = true
+                            friendly[mid] = true
+                            if m.mob.pet_index then
+                                local pet =
+                                    get_mob_by_index_safe(
+                                        m.mob.pet_index)
+                                if pet and pet.id then
+                                    friendly[pet.id] = true
+                                    owners[pet.id] = mid
+                                end
+                            end
+                        end
+                    else scan(m) end -- alliance nests one level
+                end
+            end
+        end
+        scan(party)
+    end
+    party_cache.members, party_cache.ids = members, ids
+    party_cache.names, party_cache.friendly = names, friendly
+    party_cache.pet_owner = owners
+    return party_cache
+end
+party_cache.invalidate = function()
+    party_cache.at = -10
+end
 local function job_code(v)
     if v == nil then return '' end
     if type(v) == 'number' then
@@ -598,23 +663,9 @@ end
 -- If the party cannot be read at all, keep everything (unknown
 -- is not the same as empty).
 local function rebuild_party_jobs()
-    local ok, party = pcall(windower.ffxi.get_party)
-    if not ok or type(party) ~= 'table' then return end
-    local ids, names, seen = {}, {}, 0
-    local function scan(tbl)
-        for _, m in pairs(tbl) do
-            if type(m) == 'table' then
-                if m.name or m.mob then
-                    seen = seen + 1
-                    if m.name then names[m.name] = true end
-                    if m.mob and m.mob.id then
-                        ids[m.mob.id] = true
-                    end
-                else scan(m) end
-            end
-        end
-    end
-    scan(party)
+    local cache = party_cache.refresh(true)
+    local ids, names = cache.ids, cache.names
+    local seen = #cache.members
     local me = self_job_info()
     if me and me.name then names[me.name] = true seen = seen + 1 end
     if seen == 0 then return end
@@ -638,29 +689,21 @@ local function capture_jobs(store)
         store.self_job = me
         if me.name then store.jobs[me.name] = me end
     end
-    local ok, party = pcall(windower.ffxi.get_party)
-    if ok and party then
-        local function scan(tbl)
-            for _, m in pairs(tbl) do
-                if type(m) == 'table' then
-                    if m.name then
-                        local info = job_info_from(m)
-                            or job_info_from(m.mob)
-                            or (m.mob and party_jobs[m.mob.id])
-                            or party_jobs_by_name[m.name]
-                        if info then
-                            info = {job = info.job,
-                                sub_job = info.sub_job,
-                                job_level = info.job_level,
-                                sub_job_level = info.sub_job_level,
-                                name = m.name}
-                            store.jobs[m.name] = info
-                        end
-                    elseif not m.mob then scan(m) end
-                end
+    for _, m in ipairs(party_cache.refresh().members) do
+        if m.name then
+            local info = job_info_from(m.raw)
+                or job_info_from(m.mob)
+                or (m.id and party_jobs[m.id])
+                or party_jobs_by_name[m.name]
+            if info then
+                info = {job = info.job,
+                    sub_job = info.sub_job,
+                    job_level = info.job_level,
+                    sub_job_level = info.sub_job_level,
+                    name = m.name}
+                store.jobs[m.name] = info
             end
         end
-        scan(party)
     end
     for id, info in pairs(party_jobs) do
         if info.name and not store.jobs[info.name] then
@@ -763,14 +806,7 @@ windower.register_event('incoming chunk', function(id, data)
 end)
 
 local function is_party_member(id)
-    local ok, party = pcall(windower.ffxi.get_party)
-    if not ok or not party then return false end
-    for _, m in pairs(party) do
-        if type(m) == 'table' and m.mob and m.mob.id == id then
-            return true
-        end
-    end
-    return false
+    return party_cache.refresh().ids[id] == true
 end
 
 -- Trusts are NPCs (spawn_type 14, in_party) - never enemies.
@@ -798,34 +834,7 @@ local function is_npc(id) return is_enemy(id) end
 -- hit / was hit by me, party, trusts or pets. Someone else's mob
 -- doing its thing nearby is ignored completely.
 local function friendly_ids()
-    local ids = {}
-    local me = windower.ffxi.get_player()
-    if me and me.id then ids[me.id] = true end
-    local ok, party = pcall(windower.ffxi.get_party)
-    if ok and party then
-        local function scan(tbl)
-            for _, m in pairs(tbl) do
-                if type(m) == 'table' then
-                    if m.mob and m.mob.id then
-                        ids[m.mob.id] = true
-                        if m.mob.pet_index then
-                            local pet = get_mob_by_index_safe(
-                                m.mob.pet_index)
-                            if pet and pet.id then ids[pet.id] = true end
-                        end
-                    else
-                        scan(m) -- alliance groups nest one level
-                    end
-                end
-            end
-        end
-        scan(party)
-    end
-    if me and me.pet_index then
-        local pet = get_mob_by_index_safe(me.pet_index)
-        if pet and pet.id then ids[pet.id] = true end
-    end
-    return ids
+    return party_cache.refresh().friendly
 end
 
 local function is_friendly(id, ids)
@@ -843,33 +852,7 @@ end
 -- the chain to the wyvern (Rygor, Dec 26).
 local function pet_owner(id)
     if not id then return nil end
-    local me = windower.ffxi.get_player()
-    if me and me.pet_index then
-        local pet = get_mob_by_index_safe(me.pet_index)
-        if pet and pet.id == id then return me.id end
-    end
-    local ok, party = pcall(windower.ffxi.get_party)
-    if ok and party then
-        local found = nil
-        local function scan(tbl)
-            for _, m in pairs(tbl) do
-                if found then return end
-                if type(m) == 'table' and m.mob then
-                    if m.mob.pet_index then
-                        local pet = get_mob_by_index_safe(
-                            m.mob.pet_index)
-                        if pet and pet.id == id then
-                            found = m.mob.id
-                            return
-                        end
-                    end
-                elseif type(m) == 'table' then scan(m) end
-            end
-        end
-        scan(party)
-        return found
-    end
-    return nil
+    return party_cache.refresh().pet_owner[id]
 end
 
 local function engaged_target_id()
@@ -999,6 +982,44 @@ local function party_entry(id)
     end
     return e
 end
+-- v1.12.4 perf: per-second buckets bounded. A 2-hour EP session
+-- kept 7200 sparse keys x3 metrics x party in memory, in every
+-- 10s snapshot serialization, and in graph JSON building.
+-- Seconds older than 10 minutes roll up into 5s buckets
+-- (aligned key holds the 5s total, bucket._r = rollup horizon);
+-- graph.lua spreads a rolled bucket evenly over its 5 seconds,
+-- so graph/report/JSON totals are unchanged, resolution only
+-- drops for the old tail. Active-second buckets roll the same
+-- way (active_secs counter itself is exact and untouched).
+party_cache.rollup = function(e, sec)
+    if sec <= 600 then return end
+    if sec - (e._rolled_until or 0) < 60 then return end
+    local horizon = math.floor((sec - 600) / 5) * 5
+    e._rolled_until = sec
+    for _, key in ipairs({'dealt_b', 'taken_b', 'healed_b',
+                          'active_b'}) do
+        local b = e[key]
+        if b then
+            local old = {}
+            for k in pairs(b) do
+                if type(k) == 'number' and k < horizon
+                   and k % 5 ~= 0 then
+                    old[#old + 1] = k
+                end
+            end
+            for _, k in ipairs(old) do
+                local a = math.floor(k / 5) * 5
+                if key == 'active_b' then
+                    b[a] = true
+                else
+                    b[a] = (b[a] or 0) + b[k]
+                end
+                b[k] = nil
+            end
+            b._r = horizon
+        end
+    end
+end
 local function ep_party_add(id, metric, amt)
     local e = EP.party[id]
     if not e then
@@ -1016,6 +1037,7 @@ local function ep_party_add(id, metric, amt)
             info.job_level, info.sub_job_level
     end
     local sec = math.max(0, os.time() - EP.start)
+    party_cache.rollup(e, sec)
     e[metric] = e[metric] + amt
     local b = e[metric .. '_b']
     b[sec] = (b[sec] or 0) + amt
@@ -1030,6 +1052,7 @@ local function party_add(id, metric, amt)
     if not F.active then return end
     local e = party_entry(id)
     local sec = math.max(0, os.time() - F.start)
+    party_cache.rollup(e, sec)
     e[metric] = e[metric] + amt
     local b = e[metric .. '_b']
     b[sec] = (b[sec] or 0) + amt
@@ -2022,7 +2045,7 @@ local function trunc_names(t)
     if #t > 40 then return t:sub(1, 38) .. '..' end
     return t
 end
-local function recommendations(f)
+local function recommendations_uncached(f)
     local recs = {}
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local me = windower.ffxi.get_player()
@@ -2175,6 +2198,49 @@ local function recommendations(f)
         recs[#recs + 1] = 'Clean fight. No red flags in damage ' ..
             'taken, hate, buffs, or WS timing.'
     end
+    return recs
+end
+
+-- v1.12.4 perf: recommendations were recomputed on every 10Hz
+-- panel render. Cache per fight table, keyed by every input the
+-- rules read (duration second included: thresholds/DPS text use
+-- it). Unchanged inputs = same table back, no recompute.
+party_cache.rec = {fight = nil, sig = nil, recs = nil}
+local function recommendations(f)
+    local dur = math.max(1, (f.ended or os.time()) - f.start)
+    local parts = {dur, #f.deaths, f.max_hit_taken,
+        f.max_hit_name or '', f.taken, f.low_hp_secs, f.min_hpp,
+        f.silences, f.stuns, f.dispels, f.enemy_buff_casts,
+        f.hate_flips, f.hate_on_me_secs, f.melee_hit,
+        f.melee_miss, #f.ws, f.ws_tp_sum, f.tp_overcap_secs,
+        f.ws_miss, f.sample_secs, f.debuff_resisted, f.dealt}
+    for name, e in pairs(f.enemy_spells) do
+        parts[#parts + 1] = name .. e.count .. ':' .. e.total
+    end
+    for name, e in pairs(f.enemy_moves) do
+        parts[#parts + 1] = name .. e.count .. ':' .. e.total
+            .. ':' .. e.max
+    end
+    for name in pairs(f.enemy_buff_names) do
+        parts[#parts + 1] = name
+    end
+    for name, secs in pairs(f.buff_secs) do
+        if KEY_BUFF[name:lower()] then
+            parts[#parts + 1] = name .. secs
+        end
+    end
+    for name, e in pairs(f.debuffs_on_me) do
+        parts[#parts + 1] = name .. e.count .. ':' .. e.secs
+    end
+    for _, d in ipairs(f.deaths) do
+        parts[#parts + 1] = d.name .. d.cause
+    end
+    local sig = table.concat(parts, '|')
+    if party_cache.rec.fight == f and party_cache.rec.sig == sig then
+        return party_cache.rec.recs
+    end
+    local recs = recommendations_uncached(f)
+    party_cache.rec.fight, party_cache.rec.sig, party_cache.rec.recs = f, sig, recs
     return recs
 end
 
@@ -2343,17 +2409,21 @@ local function save_graph(f)
     local ok, files = pcall(require, 'files')
     if not ok or not files then return nil end
     local tag = char_file_tag(self_character_name())
-    local ok2, file = pcall(files.new,
-        'data/graph_' .. tag .. '.html', true)
-    if not ok2 or not file then return nil end
-    local ok3 = pcall(function() file:write(graph_mod.html(f)) end)
-    if not ok3 then return nil end
-    -- fight.json for the compare-site charts page upload.
+    -- fight_<character>.json is the single data source: the
+    -- graph HTML fetches it, the site upload reads the same
+    -- shape from the queue. Write it first, then the HTML shell.
     local ok4, jfile = pcall(files.new,
         'data/fight_' .. tag .. '.json', true)
     if ok4 and jfile and graph_mod.json then
         pcall(function() jfile:write(graph_mod.json(f)) end)
     end
+    local ok2, file = pcall(files.new,
+        'data/graph_' .. tag .. '.html', true)
+    if not ok2 or not file then return nil end
+    local ok3 = pcall(function()
+        file:write(graph_mod.html(f, 'fight_' .. tag .. '.json'))
+    end)
+    if not ok3 then return nil end
     return (windower.addon_path or 'addons/battlecoach/') ..
         'data/graph_' .. tag .. '.html'
 end
@@ -3655,33 +3725,25 @@ end
 local function sample_party_buffs(party_buffs, dt, party_debuffs,
                                   cap)
     if not feature_on('partyuptime') then return end
-    local ok, party = pcall(windower.ffxi.get_party)
-    if not ok or not party then return end
-    local function scan(tbl)
-        for _, m in pairs(tbl) do
-            if type(m) == 'table' then
-                local mid = m.mob and m.mob.id
-                local entry = mid and party_buff_cache[mid]
-                if m.name and entry then
-                    local set = {}
-                    for _, bid in ipairs(entry.buffs) do
-                        set[buff_name(bid)] = true
-                    end
-                    current_buffs[m.name] = set
-                    current_buffs[mid] = set
-                    party_buffs[m.name] = party_buffs[m.name] or {}
-                    if party_debuffs then
-                        party_debuffs[m.name] =
-                            party_debuffs[m.name] or {}
-                    end
-                    accum_buffs(party_buffs[m.name], entry.buffs,
-                        dt, party_debuffs
-                            and party_debuffs[m.name], cap)
-                elseif not m.mob then scan(m) end
+    for _, m in ipairs(party_cache.refresh().members) do
+        local entry = m.id and party_buff_cache[m.id]
+        if m.name and entry then
+            local set = {}
+            for _, bid in ipairs(entry.buffs) do
+                set[buff_name(bid)] = true
             end
+            current_buffs[m.name] = set
+            current_buffs[m.id] = set
+            party_buffs[m.name] = party_buffs[m.name] or {}
+            if party_debuffs then
+                party_debuffs[m.name] =
+                    party_debuffs[m.name] or {}
+            end
+            accum_buffs(party_buffs[m.name], entry.buffs,
+                dt, party_debuffs
+                    and party_debuffs[m.name], cap)
         end
     end
-    scan(party)
 end
 local function sample()
     local now = os.time()
@@ -3896,7 +3958,7 @@ local SKINS = {
     },
 }
 local C = SKINS.plain.palette
-local skin_visuals = {bg_image = nil, edges = nil, last = ''}
+local skin_visuals = {bg_image = nil, edges = nil, last = '', lines = 0}
 local function skin_file_exists(path)
     local ok, f = pcall(io.open, path, 'rb')
     if ok and f then f:close() return true end
@@ -3957,13 +4019,12 @@ end
 -- Glue picture + frame to the panel. All images render below all
 -- text in Windower, so with a picture the texts bg goes transparent
 -- (it stays as drag handle); without one the solid bg IS the panel.
-local panel_lines = 0
 local function skin_sync_visuals()
     local skin = SKINS[settings.skin] or SKINS.xi
     local vis = settings.visible and true or false
     local px, py = box:pos()
     if not px then return end
-    local w, h = 430, math.max(1, panel_lines) *
+    local w, h = 430, math.max(1, skin_visuals.lines) *
         ((settings.font_size or 12) + 5)
     if box.extents then
         local ew, eh = box:extents()
@@ -4215,16 +4276,75 @@ end
 -- v1.10.1 realtime panel: prerender re-renders at ~10Hz, but the
 -- texts object is only touched when the panel text or visibility
 -- actually changed, so an idle/unchanged panel costs no redraw.
-local render_cache = {body = nil, visible = nil}
+local render_cache = {body = nil, visible = nil, sig = nil, last = 0}
+-- v1.12.4 perf: render() runs at 10Hz from prerender. Building
+-- panel lines (incl. coach recs) every tick just to compare the
+-- body wasted the tick. Cheap signature of everything the panel
+-- shows; unchanged signature skips line-building entirely.
+-- Duration is whole seconds, so a live fight re-renders ~1Hz
+-- (plus on any counter/event/flash change), idle ~never.
+-- Live alerts fire from packet/sample paths, not render, so
+-- they stay immediate; flash blink phase is in the signature.
+render_cache.signature = function()
+    local f = F.active and F or last_fight
+    local parts = {settings.visible and 1 or 0,
+        settings.skin or '', settings.font_size or 12,
+        settings.auto_report and 1 or 0,
+        settings.live and 1 or 0, settings.aoe and 1 or 0,
+        settings.difficulty or '',
+        flash_text and os.clock() < flash_until
+            and (flash_text .. math.floor(os.clock() * 2)) or '',
+        EP and (function()
+            if render_cache.ep_at ~= os.time() then
+                render_cache.ep_at = os.time()
+                render_cache.ep_line = ep_panel_line()
+            end
+            return render_cache.ep_line or ''
+        end)() or ''}
+    if f then
+        local dur = math.max(1,
+            (f.ended or os.time()) - f.start)
+        parts[#parts + 1] = table.concat({
+            F.active and 'FIGHT' or 'DONE', dur,
+            f.target_name or '', f.difficulty or '',
+            f.boss_hp and #f.boss_hp or 0,
+            f.boss_hp and f.boss_hp[#f.boss_hp]
+                and f.boss_hp[#f.boss_hp].hpp or 0,
+            f.dealt, f.taken, f.healed, f.melee_hit,
+            f.melee_miss, #f.ws, f.ws_miss, f.ws_tp_sum,
+            f.skillchains, f.max_hit_taken,
+            f.max_hit_name or '', f.hate_holder or '',
+            f.hate_src or '', f.hate_flips,
+            f.hate_on_me_secs, f.min_hpp, f.low_hp_secs,
+            #f.deaths, #f.events,
+            f.events[#f.events] or '',
+            f.sample_secs, f.tp_overcap_secs,
+            -- coach-rec inputs not already above; duration
+            -- ticking each second bounds any other rec change
+            -- to a 1s panel refresh.
+            f.dispels, f.silences, f.stuns,
+            f.enemy_buff_casts, f.debuff_resisted,
+        }, '|')
+    end
+    return table.concat(parts, '\n')
+end
 local function render()
     if not settings.visible then
         if render_cache.visible ~= false then
             render_cache.visible = false
+            render_cache.sig = nil
             box:visible(false)
         end
         skin_sync_visuals()
         return
     end
+    local sig = render_cache.signature()
+    if sig == render_cache.sig
+            and render_cache.visible == true then
+        skin_sync_visuals()
+        return
+    end
+    render_cache.sig = sig
     local lines
     if F.active then
         lines = fight_lines(F, 'FIGHT', C.fight)
@@ -4251,7 +4371,7 @@ local function render()
         table.insert(lines, math.max(1, #lines - 1),
             C.coach .. ep_panel_line() .. C.white)
     end
-    panel_lines = #lines
+    skin_visuals.lines = #lines
     local body = table.concat(lines, '\n')
     if body ~= render_cache.body
             or render_cache.visible ~= true then
@@ -4267,12 +4387,11 @@ local function render()
 end
 
 -- Footer buttons: click (not drag) on the button row.
-local mouse_down = nil
 windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     if not settings.visible then return false end
     local px, py = box:pos()
     if not px then return false end
-    local w, h = 430, panel_lines * ((settings.font_size or 12) + 5)
+    local w, h = 430, skin_visuals.lines * ((settings.font_size or 12) + 5)
     if box.extents then
         local ew, eh = box:extents()
         if ew and ew > 0 then w = ew end
@@ -4282,12 +4401,12 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     local inside = x >= px and x <= px + w + pad * 2 and
                    y >= py and y <= py + h + pad * 2
     if mtype == 1 then
-        mouse_down = inside and {x = x, y = y, t = os.clock()} or nil
+        render_cache.mouse = inside and {x = x, y = y, t = os.clock()} or nil
         return false
     end
-    if mtype ~= 2 or not mouse_down then return false end
-    local down = mouse_down
-    mouse_down = nil
+    if mtype ~= 2 or not render_cache.mouse then return false end
+    local down = render_cache.mouse
+    render_cache.mouse = nil
     if math.abs(x - down.x) > 6 or math.abs(y - down.y) > 6 then
         save_pos() -- it was a drag; persist new position
         return false
@@ -4296,9 +4415,9 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     -- Button row is second-last line. Text starts after the
     -- padding; extents w/h are the TEXT size, so map clicks in
     -- text coordinates, not whole-panel coordinates.
-    local line_h = h / math.max(1, panel_lines)
+    local line_h = h / math.max(1, skin_visuals.lines)
     local row = math.floor((y - py - pad) / line_h) + 1
-    if row ~= panel_lines - 1 then return false end
+    if row ~= skin_visuals.lines - 1 then return false end
     local frac = (x - px - pad) / w
     local clicked = nil
     for _, it in ipairs(footer_zones()) do
@@ -4345,7 +4464,6 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     return true
 end)
 
-local last_render = 0
 windower.register_event('prerender', function()
     local me = windower.ffxi.get_player()
     local tp = me and me.vitals and me.vitals.tp or 0
@@ -4354,8 +4472,8 @@ windower.register_event('prerender', function()
     ep_poll()
     if aoe_mod then aoe_mod.tick() end
     local now = os.clock()
-    if now - last_render >= 0.1 then
-        last_render = now
+    if now - render_cache.last >= 0.1 then
+        render_cache.last = now
         render()
     else
         skin_sync_visuals() -- keep frame glued while dragging
@@ -4367,16 +4485,19 @@ end)
 -- label the next content. Default OFF (conservative): farming
 -- the same battlefield re-enters the same arena, and entry
 -- detection re-tags anyway; opt in with //coach diff clearzone on.
-local last_zone_name = nil
 do
     local _, zname = current_zone()
-    last_zone_name = zname
+    render_cache.zone = zname
 end
+windower.register_event('party change', function()
+    party_cache.invalidate()
+end)
 windower.register_event('zone change', function()
+    party_cache.invalidate()
     local _, zname = current_zone()
-    local prev = (last_zone_name or ''):lower()
+    local prev = (render_cache.zone or ''):lower()
     local cur = (zname or ''):lower()
-    last_zone_name = zname
+    render_cache.zone = zname
     pending_woe_difficulty = nil
     if settings.diff_clear_on_zone
         and canon_difficulty(settings.difficulty) then

@@ -170,8 +170,10 @@ last-15s recap), Buffs (party buff + debuff uptime), WS
 
 `//coach graph` re-exports the current/last fight and prints the
 path; `//coach graph open` also tries to open it in your browser.
-The [Graph] footer button exports too. `data/fight_<character>.json` is
-written alongside it for the compare-site charts page upload.
+The [Graph] footer button exports too. Chart/timeline data lives once in
+`data/fight_<character>.json` beside the HTML (the page loads it; keep the
+two files together - if your browser blocks reading it from file://, the
+page offers a picker). The same JSON shape feeds the compare-site upload.
 
 Aminon / kill-speed analysis: `//coach phase <label>` drops a
 phase marker mid-fight (e.g. `//coach phase Aminon 75%`). The

@@ -1,6 +1,8 @@
--- BattleCoach graph module v1.10.0
--- FFLogs-style party DPS report: self-contained HTML, no CDN.
--- Data comes from battlecoach.lua fight table (party buckets).
+-- BattleCoach graph module v1.12.4
+-- FFLogs-style party DPS report, no CDN. Tables render in Lua;
+-- chart/timeline data loads ONCE from fight_<character>.json
+-- beside the HTML (v1.12.4: buckets used to be stored 3x - in
+-- the HTML series, the embedded fight JSON, and the .json file).
 
 local graph = {}
 
@@ -75,41 +77,26 @@ local function rows_for(f, metric, dur)
     return rows, total
 end
 
+-- Rolled buckets (v1.12.4): seconds before b._r are stored as
+-- 5s totals on the aligned second; spread evenly so totals and
+-- the 10s rolling graph stay right at lower resolution.
 local function bucket_at(b, sec, dur)
-    local v = (b and b[sec]) or 0
-    if sec == dur - 1 and b then
+    if not b then return 0 end
+    local v
+    if b._r and sec < b._r then
+        v = (b[math.floor(sec / 5) * 5] or 0) / 5
+    else
+        v = b[sec] or 0
+    end
+    if sec == dur - 1 then
         for k, amt in pairs(b) do
-            if type(k) == 'number' and k >= dur then
+            if type(k) == 'number' and k >= dur and k >= (b._r or 0) then
                 v = v + amt
             end
         end
     end
     return v
 end
-local function series_json(rows, dur, metric)
-    local out = {}
-    -- Total line first (FFLogs default)
-    local tot = {}
-    for s = 0, dur - 1 do
-        local v = 0
-        for _, r in ipairs(rows) do
-            v = v + bucket_at(r.buckets, s, dur) end
-        tot[#tot + 1] = num(v)
-    end
-    out[#out + 1] = string.format(
-        '{"name":"Total","color":"#7ec8f7","data":[%s]}',
-        table.concat(tot, ','))
-    for _, r in ipairs(rows) do
-        local d = {}
-        for s = 0, dur - 1 do
-            d[#d + 1] = num(bucket_at(r.buckets, s, dur)) end
-        out[#out + 1] = string.format(
-            '{"name":%s,"color":%s,"data":[%s]}',
-            jesc(r.name), jesc(r.color), table.concat(d, ','))
-    end
-    return '[' .. table.concat(out, ',') .. ']'
-end
-
 local function table_html(rows, total, dur, unit)
     local show_sc = unit == 'DPS'
     local h = {'<table><thead><tr><th>Parse %</th><th>Name</th>' ..
@@ -161,7 +148,7 @@ local function table_html(rows, total, dur, unit)
     return table.concat(h, '\n')
 end
 
-function graph.html(f)
+function graph.html(f, json_name)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local dealt, dealt_total = rows_for(f, 'dealt', dur)
     local taken, taken_total = rows_for(f, 'taken', dur)
@@ -452,12 +439,6 @@ function graph.html(f)
         end
     end
 
-    local data = string.format(
-        '{"dur":%d,"dealt":%s,"taken":%s,"healed":%s}',
-        dur, series_json(dealt, dur), series_json(taken, dur),
-        series_json(healed, dur))
-    local fight_json = graph.json(f)
-
     local tpl = [==[<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <title>BattleCoach - __TITLE__</title>
@@ -515,6 +496,11 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <div id="tab-ws" style="display:none">__WS_TABLE__</div>
 <div id="tab-parse" style="display:none">__PARSE_TABLE__</div>
 <div id="tab-timeline" style="display:none"></div>
+<div id="loadbox" style="display:none;margin-top:18px;border-top:1px solid #333;padding-top:12px">
+<h3>Load fight data</h3>
+<p class="note">Chart data lives in the fight JSON beside this file. Your browser blocked reading it directly (file:// restriction) - pick it here:</p>
+<input type="file" id="fightfile" accept=".json,application/json">
+</div>
 <div id="comparebox" style="margin-top:18px;border-top:1px solid #333;padding-top:12px">
 <h3>Compare another fight</h3>
 <p class="note">Upload a second fight.json (e.g. last Aminon kill) - total DPS overlay + per-player deltas. Kill speed = duration + total DPS.</p>
@@ -525,7 +511,40 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 Graph = 10s rolling DPS per second bucket. Click legend names to
 toggle lines. Active = seconds dealing/healing damage.</footer>
 <script>
-var DATA=__DATA__; var FIGHT=__FIGHT__; var CMP=null;
+var DATA={dur:0,dealt:[],taken:[],healed:[]};
+var FIGHT={duration:0,party:[],phases:[],events:[],boss_hp:[]};
+var JSON_NAME=__JSON_NAME__; var CMP=null;
+var COLORS=['#e87fb1','#c2185b','#3f6fd8','#7cb342','#ab47bc',
+ '#90caf9','#26a69a','#fdd835','#ff7043','#8d6e63','#5c6bc0',
+ '#ec407a','#66bb6a','#ffa726','#29b6f6','#d4e157','#bdbdbd',
+ '#f06292'];
+function buildData(){
+ var out={dur:FIGHT.duration||0};
+ ['dealt','taken','healed'].forEach(function(metric){
+  var rows=(FIGHT.party||[]).filter(function(p){
+   return (p[metric]||0)>0||metric=='dealt';})
+   .slice().sort(function(a,b){
+    return (b[metric]||0)-(a[metric]||0)
+     ||String(a.name).localeCompare(String(b.name));});
+  var tot=[];for(var s=0;s<out.dur;s++){var v=0;
+   rows.forEach(function(p){v+=(p[metric+'_b']||[])[s]||0;});
+   tot.push(v);}
+  var series=[{name:'Total',color:'#7ec8f7',data:tot}];
+  rows.forEach(function(p,i){var d=[];
+   for(var s=0;s<out.dur;s++)d.push((p[metric+'_b']||[])[s]||0);
+   series.push({name:p.name,
+    color:COLORS[i%COLORS.length],data:d});});
+  out[metric]=series;});
+ return out;}
+function loadFight(o){FIGHT=o;DATA=buildData();draw();}
+fetch(JSON_NAME).then(function(r){
+ if(!r.ok)throw new Error(r.status);return r.json();})
+ .then(loadFight).catch(function(){
+  document.getElementById('loadbox').style.display='';});
+document.getElementById('fightfile').onchange=function(){
+ var file=this.files[0];if(!file)return;
+ file.text().then(function(t){loadFight(JSON.parse(t));
+  document.getElementById('loadbox').style.display='none';});};
 var cur='dealt', shown={};
 function rolling(d){var o=[],s=0;for(var i=0;i<d.length;i++){s+=d[i];
  if(i>=10)s-=d[i-10];o.push(s/Math.min(10,i+1));}return o;}
@@ -655,8 +674,8 @@ draw();
         return table.concat(wh, '\n') end)
     tpl = tpl:gsub('__PARSE_TABLE__', function()
         return table.concat(ph, '\n') end)
-    tpl = tpl:gsub('__DATA__', function() return data end)
-    tpl = tpl:gsub('__FIGHT__', function() return fight_json end)
+    tpl = tpl:gsub('__JSON_NAME__', function()
+        return jesc(json_name or 'fight.json') end)
     return tpl
 end
 
@@ -666,7 +685,25 @@ function graph.json(f)
     local function buckets(b)
         local d = {}
         for sec = 0, dur - 1 do
-            d[#d + 1] = num(bucket_at(b, sec, dur)) end
+            local v
+            if b and b._r and sec < b._r then
+                -- integer-exact: remainder on first seconds
+                local total = b[math.floor(sec / 5) * 5] or 0
+                local base = math.floor(total / 5)
+                v = base + (sec % 5 < total - base * 5 and 1 or 0)
+            else
+                v = bucket_at(b, sec, dur)
+            end
+            if sec == dur - 1 and b and b._r and sec < b._r then
+                for k, amt in pairs(b) do
+                    if type(k) == 'number' and k >= dur
+                       and k >= b._r then
+                        v = v + amt
+                    end
+                end
+            end
+            d[#d + 1] = num(v)
+        end
         return '[' .. table.concat(d, ',') .. ']'
     end
     local party = {}

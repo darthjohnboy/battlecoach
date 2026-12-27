@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.12.4
+
+- Performance pass (multibox load): party membership is cached
+  and refreshed at most once a second (zone/party change
+  invalidates) instead of scanning get_party() on every action
+  packet. The panel re-renders only when something it shows
+  actually changed, and coach recommendations are cached until
+  their inputs change - live alerts still fire immediately.
+- Long fights/sessions: per-second damage buckets older than
+  10 minutes roll up into 5-second buckets, so memory and the
+  mid-fight snapshot stop growing linearly forever. Graph and
+  JSON totals are unchanged; only the old tail's resolution
+  drops.
+- Graph data stored once: `graph_<character>.html` now loads
+  chart/timeline data from `fight_<character>.json` beside it
+  instead of embedding two extra copies of the buckets. Keep
+  the two files together; if your browser blocks reading the
+  JSON from file://, the page offers a picker for it. Tables
+  still render without it.
+
 ## 1.12.3
 
 - Coach panel lines wrap in full: top recommendations now word-wrap
