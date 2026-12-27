@@ -9,6 +9,11 @@
   another client's fight after a reload - that legacy file is
   discarded on load and never restored. `//coach reset` clears
   only your own snapshot.
+- Settings are per character too
+  (`data/settings_<character>.xml`, seeded once from the old
+  shared `settings.xml`): sticky difficulty/category, toggles
+  and panel position no longer bleed across clients or clobber
+  each other on save.
 - Same class, same fix: `last_fight_<character>.txt`,
   `graph_<character>.html` and `fight_<character>.json` are
   per character now instead of one shared file every client

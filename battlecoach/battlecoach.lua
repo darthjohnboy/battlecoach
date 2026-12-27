@@ -52,13 +52,48 @@ if not _has_packets then packets = nil end
 -- Fresh installs get quiet defaults (AoE/auto-upload off) and no
 -- one-time noise-toggle notice; existing installs get it once.
 local had_saved_settings = false
+-- v1.12.2 multibox: settings are PER CHARACTER
+-- (data/settings_<character>.xml). One shared settings.xml meant
+-- sticky difficulty/category, toggles and panel position bled
+-- across clients and concurrent saves clobbered each other.
+-- First load per character seeds from the legacy settings.xml
+-- so nobody loses their setup; after that each character's
+-- file is its own. (Character unknown at load = legacy path.)
+local settings_rel_path = 'data/settings.xml'
 do
     local base = windower.addon_path or ''
-    local fh = io.open(base .. 'data/settings.xml', 'r')
-    if fh then fh:close(); had_saved_settings = true end
+    local ok, me = pcall(windower.ffxi.get_player)
+    local who = ok and me and type(me.name) == 'string'
+        and me.name ~= '' and me.name or nil
+    if who then
+        settings_rel_path = 'data/settings_'
+            .. who:gsub('[^%w_%-]+', '_') .. '.xml'
+        local fh = io.open(base .. settings_rel_path, 'r')
+        if fh then
+            fh:close(); had_saved_settings = true
+        else
+            local legacy = io.open(base .. 'data/settings.xml', 'r')
+            if legacy then
+                local body = legacy:read('*a'); legacy:close()
+                had_saved_settings = true
+                if body and body ~= '' then
+                    pcall(function()
+                        if windower.create_dir then
+                            windower.create_dir(base .. 'data')
+                        end
+                    end)
+                    local out = io.open(base .. settings_rel_path, 'w')
+                    if out then out:write(body); out:close() end
+                end
+            end
+        end
+    else
+        local fh = io.open(base .. 'data/settings.xml', 'r')
+        if fh then fh:close(); had_saved_settings = true end
+    end
     if not had_saved_settings and windower.get_dir then
-        local ok, list = pcall(windower.get_dir, base .. 'data')
-        if ok and type(list) == 'table' then
+        local ok2, list = pcall(windower.get_dir, base .. 'data')
+        if ok2 and type(list) == 'table' then
             for k, v in pairs(list) do
                 local name = type(v) == 'string' and v
                     or (type(k) == 'string' and k or '')
@@ -95,7 +130,11 @@ local defaults = {
     flags = {draggable = true, bold = false},
     padding = 8,
 }
-local settings = config.load(defaults)
+local _ok_settings, settings = pcall(config.load, defaults,
+    settings_rel_path)
+if not _ok_settings or type(settings) ~= 'table' then
+    settings = config.load(defaults)
+end
 -- v1.3.7: bigger, cleaner font. Saved settings would otherwise keep
 -- Consolas 10 forever, so migrate once (font_ver stamp).
 if settings.font_ver ~= 2 then
