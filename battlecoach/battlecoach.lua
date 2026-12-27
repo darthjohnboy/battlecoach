@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.2'
+_addon.version = '1.12.3'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -2018,6 +2018,10 @@ end
 
 -- Recommendation rules. Every line is tied to an observed number;
 -- nothing here guesses hidden rates.
+local function trunc_names(t)
+    if #t > 40 then return t:sub(1, 38) .. '..' end
+    return t
+end
 local function recommendations(f)
     local recs = {}
     local dur = math.max(1, (f.ended or os.time()) - f.start)
@@ -2028,19 +2032,18 @@ local function recommendations(f)
         for _, d in ipairs(f.deaths) do
             if d.me then
                 recs[#recs + 1] = 'You died (' .. d.cause ..
-                    '). Swap DT earlier / keep reraise up, and check ' ..
-                    'the biggest hits below before the next pull.'
+                    '). Swap DT earlier, keep reraise up, check ' ..
+                    'biggest hits below.'
             end
         end
     end
     local tanking = is_tanking(f, dur)
     if max_hp > 0 and f.max_hit_taken >= max_hp * 0.25 then
         recs[#recs + 1] = string.format(tanking
-            and 'Biggest hit taken %d (%s) = %.0f%% of your HP ' ..
-                'while tanking. DT / hybrid set for that move ' ..
-                'is expected; check healer coverage.'
-            or 'Biggest hit taken %d (%s) = %.0f%% of your HP. ' ..
-                'DT / hybrid set for that move, or stun it.',
+            and 'Biggest hit %d (%s) = %.0f%% of your HP ' ..
+                'while tanking. DT/hybrid; check healer.'
+            or 'Biggest hit %d (%s) = %.0f%% of your HP. ' ..
+                'DT/hybrid set for that move, or stun it.',
             f.max_hit_taken, f.max_hit_name or '?',
             pct(f.max_hit_taken, max_hp))
     elseif f.taken / dur >= 150 and dur >= 30 then
@@ -2066,9 +2069,8 @@ local function recommendations(f)
     end
     if spell_total >= 3 and f.silences == 0 then
         recs[#recs + 1] = string.format(
-            'Enemy cast %d spells (%d dmg) and nobody in the ' ..
-            'party silenced/Addled it. Silence / Addle / stun ' ..
-            'the casts, or bring MDB/MEVA.',
+            'Enemy cast %d spells (%d dmg), nobody silenced/' ..
+            'Addled it. Silence/Addle/stun casts, or MDB/MEVA.',
             spell_total, spell_dmg)
     end
     local move_total, move_dmg, worst_move, worst_dmg = 0, 0, nil, 0
@@ -2079,9 +2081,8 @@ local function recommendations(f)
     end
     if move_total >= 4 and f.stuns == 0 and move_dmg > 0 then
         recs[#recs + 1] = string.format(
-            'Enemy used %d TP moves (%d dmg, worst %s %d) and ' ..
-            'nobody in the party stunned it. Stun rotation / ' ..
-            'TP denial (Subtle Blow, Auspice) cuts this hard.',
+            '%d enemy TP moves (%d dmg, worst %s %d), nobody ' ..
+            'stunned. Stun rotation / TP denial cuts this.',
             move_total, move_dmg, worst_move or '?', worst_dmg)
     end
     if f.enemy_buff_casts >= 2 and f.dispels == 0 then
@@ -2089,19 +2090,17 @@ local function recommendations(f)
         for n in pairs(f.enemy_buff_names) do names[#names + 1] = n end
         table.sort(names)
         recs[#recs + 1] = string.format(
-            'Enemy buffed itself %d times (%s) and nobody in ' ..
-            'the party dispelled it. Dispel / Finale / Magic ' ..
-            'Finale slot.',
-            f.enemy_buff_casts, table.concat(names, ', '))
+            'Enemy buffed %dx (%s), nobody dispelled. ' ..
+            'Dispel / Finale slot.',
+            f.enemy_buff_casts,
+            trunc_names(table.concat(names, ', ')))
     end
     if f.hate_flips >= 3 then
         recs[#recs + 1] = string.format(tanking
             and 'Hate flipped %d times (on you %ds, tanking). ' ..
                 'Enmity tools / DT set to hold it steadier.'
-            or 'Hate flipped %d times (on you %ds). Enmity ' ..
-                'control: let tank build first, dump hate ' ..
-                '(Super Jump / Decoy / Trick Attack), or ' ..
-                '-enmity in TP set.',
+            or 'Hate flipped %d times (on you %ds). Let tank ' ..
+                'build first, dump hate, or -enmity TP set.',
             f.hate_flips, f.hate_on_me_secs)
     end
 
@@ -2144,10 +2143,10 @@ local function recommendations(f)
         end
         table.sort(weak)
         if #weak > 0 then
+            while #weak > 3 do table.remove(weak) end
             recs[#recs + 1] = 'Key buff uptime low: ' ..
                 table.concat(weak, ', ') ..
-                '. Reapply sooner / duration set / ask support ' ..
-                'to refresh before it drops.'
+                '. Reapply sooner / ask support to refresh.'
         end
     end
 
@@ -2161,8 +2160,8 @@ local function recommendations(f)
     end
     if f.debuff_resisted >= 3 then
         recs[#recs + 1] = string.format(
-            'Your debuffs were resisted %d times. Magic accuracy ' ..
-            'set / Languor / Frazzle before re-casting the same spell.',
+            'Your debuffs resisted %d times. MAcc set / ' ..
+            'Languor / Frazzle before re-casting.',
             f.debuff_resisted)
     end
     if dur >= 60 and f.dealt > 0 and f.dealt / dur < 300
@@ -4030,12 +4029,42 @@ local function trunc(t, n)
     if #t > n then return t:sub(1, n - 2) .. '..' end
     return t
 end
-local function wrap2(t, n)
+-- Word-wrap to panel width, continuation lines indented.
+-- Coach recs run ~110 chars: the old 2-line wrap truncated the
+-- meaning off the end ("...and nobody in the party..").
+-- Three lines at panel width holds every rec in full; only a
+-- rec longer than that still truncates, on the last line.
+local function wrap_text(t, n, max_lines)
     t = tostring(t or '')
-    if #t <= n then return {t} end
-    local cut = t:sub(1, n):match('^.*() ')
-    if not cut or cut < 10 then cut = n end
-    return {t:sub(1, cut - 1), '  ' .. trunc(t:sub(cut + 1), n - 2)}
+    local lines, rest = {}, t
+    while #rest > 0 and #lines < max_lines do
+        local indent = #lines > 0 and '  ' or ''
+        local width = n - #indent
+        if #rest <= width then
+            lines[#lines + 1] = indent .. rest
+            rest = ''
+        elseif #lines == max_lines - 1 then
+            lines[#lines + 1] = indent .. trunc(rest, width)
+            rest = ''
+        else
+            local cut = rest:sub(1, width + 1):match('^.*() ')
+            if not cut or cut < 10 then
+                lines[#lines + 1] = indent .. rest:sub(1, width)
+                rest = rest:sub(width + 1)
+            else
+                lines[#lines + 1] = indent .. rest:sub(1, cut - 1)
+                rest = rest:sub(cut + 1)
+            end
+        end
+    end
+    if #lines == 0 then lines[1] = '' end
+    return lines
+end
+-- Panel text width in characters per skin: plain (Segoe UI)
+-- runs wider per character than xi (Times), so it wraps sooner.
+-- Font size scales the whole panel, so character count holds.
+local function panel_wrap_width()
+    return settings.skin == 'plain' and 40 or 44
 end
 -- Footer layout is defined ONCE here: the rendered text and the
 -- click zones both derive from these items, so they cannot drift
@@ -4167,7 +4196,8 @@ local function fight_lines(f, state, state_color)
     lines[#lines + 1] = C.coach .. '-- COACH (top) --' .. C.white
     local recs = recommendations(f)
     for i = 1, math.min(2, #recs) do
-        for _, w in ipairs(wrap2('* ' .. recs[i], 44)) do
+        for _, w in ipairs(wrap_text('* ' .. recs[i],
+                panel_wrap_width(), 3)) do
             lines[#lines + 1] = w
         end
     end

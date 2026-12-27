@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.3
+
+- Coach panel lines wrap in full: top recommendations now word-wrap
+  to three panel lines instead of truncating after two
+  ("...and nobody in the party.." cut the meaning off). Longest
+  coach wordings tightened so every recommendation fits; plain
+  skin wraps at a narrower width than xi. Full text was always in
+  the chat report - this is panel display only.
+
 ## 1.12.2
 
 - Multibox cross-contamination fix: the live-fight snapshot is
