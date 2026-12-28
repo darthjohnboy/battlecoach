@@ -78,8 +78,10 @@
  *     (BC_ADMINFAIL).
  *     {type:'battlecoach_admin_list', admin_key} ->
  *       {ok:true,pending:[{character,server,contact,
- *       created}...oldest first],counts:{pending,approved,
- *       rejected,revealed}}; never code_hash or key.
+ *       created}...oldest first],signups:[{character,server,
+ *       contact,created,status}...all statuses, oldest
+ *       first],counts:{pending,approved,rejected,revealed}};
+ *       never code_hash or key.
  *     {type:'battlecoach_admin_approve', admin_key,
  *       character} -> pending only; generates a 32-char
  *       upload key server-side, sets KEY_<Character>, marks
@@ -90,6 +92,15 @@
  *       character} -> pending or approved-unrevealed becomes
  *       rejected; rejecting an approved signup also deletes
  *       KEY_<Character>, revoking the unrevealed key.
+ *     {type:'battlecoach_admin_revoke', admin_key,
+ *       character} -> any status (incl. revealed): deletes
+ *       KEY_<Character> and the signup record outright.
+ *       This is how a test/revealed signup is removed.
+ *     {type:'battlecoach_admin_obscure_add'|'..._remove',
+ *       admin_key, character} -> privacy obscure list
+ *       (BC_OBSCURE). Public ?fights/?fight mask listed
+ *       names as consistent Player-XXXX aliases everywhere
+ *       (uploader included); the list itself is admin-only.
  *     Expiry, pruned on signup/admin/reveal: pending over
  *     30d and rejected over 30d records are deleted;
  *     approved-unrevealed over 14d deletes KEY_<Character>
@@ -168,8 +179,8 @@ function doGet(e) {
   // Public reads only (JSONP allowed): fights, fight.
   // Keys are never accepted on GET (POST body only) -- a key
   // in a URL lands in logs/history.
-  if (params.fights) result = listFights();
-  else if (params.fight) result = getFight(params.fight);
+  if (params.fights) result = bcMaskObscured(listFights());
+  else if (params.fight) result = bcMaskObscured(getFight(params.fight));
   else result = {ok: true, service: 'battlecoach-fights'};
   var json = JSON.stringify(result);
   var out;
@@ -721,6 +732,15 @@ function doPost(e) {
     if (body && body.type === 'battlecoach_admin_reject') {
       return battlecoachAdminReject(body);
     }
+    if (body && body.type === 'battlecoach_admin_revoke') {
+      return battlecoachAdminRevoke(body);
+    }
+    if (body && body.type === 'battlecoach_admin_obscure_add') {
+      return battlecoachAdminObscure(body, true);
+    }
+    if (body && body.type === 'battlecoach_admin_obscure_remove') {
+      return battlecoachAdminObscure(body, false);
+    }
     if (!body || body.type !== 'battlecoach_fight') {
       return jsonOut({ok: false, error: 'unknown type'});
     }
@@ -1199,6 +1219,59 @@ function bcSha256Hex(text) {
   return hex;
 }
 
+/* ---------- privacy obscure list ----------
+ * BC_OBSCURE property: JSON array of character names the
+ * admin obscures on request. Public ?fights/?fight responses
+ * mask each name (whole-word, case-insensitive, including
+ * object keys like party-buff groups and timeline text) as a
+ * consistent Player-XXXX alias — even when that character is
+ * the uploader. The list itself is NEVER served publicly
+ * (that would leak the names); only admin_list returns it.
+ * Stored fight files keep the real name, so removing a name
+ * from the list un-masks future responses. */
+function bcObscureNames(props) {
+  var names = [];
+  try {
+    names = JSON.parse(props.getProperty('BC_OBSCURE') || '[]');
+  } catch (e) { names = []; }
+  if (!Array.isArray(names)) return [];
+  return names.filter(function(n) {
+    return typeof n === 'string' && /^[A-Za-z]{3,15}$/.test(n);
+  });
+}
+function bcObscureAlias(name) {
+  return 'Player-' +
+    bcSha256Hex('obscure:' + name.toLowerCase())
+      .slice(0, 4).toUpperCase();
+}
+function bcMaskObscured(obj) {
+  var props = PropertiesService.getScriptProperties();
+  var names = bcObscureNames(props);
+  if (!names.length || obj == null) return obj;
+  var patterns = names.map(function(name) {
+    return {re: new RegExp('\\b' + name + '\\b', 'gi'),
+            alias: bcObscureAlias(name)};
+  });
+  function maskString(s) {
+    var out = s;
+    patterns.forEach(function(p) { out = out.replace(p.re, p.alias); });
+    return out;
+  }
+  function walk(v) {
+    if (typeof v === 'string') return maskString(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      var out = {};
+      for (var k in v) out[maskString(k)] = walk(v[k]);
+      return out;
+    }
+    return v;
+  }
+  // Walk builds fresh objects, so the cached fight list
+  // (unmasked, server-side only) is never mutated.
+  return walk(obj);
+}
+
 // Random alphanum from Utilities.getUuid() entropy, spread
 // through SHA-256 so every symbol is uniform over the
 // 32-symbol alphabet (16 chars = 80 bits, 32 chars = 160).
@@ -1473,6 +1546,7 @@ function battlecoachAdminList(body) {
     if (authError) return jsonOut({ok: false, error: authError});
     var records = bcPruneSignups(props);
     var pending = [];
+    var signups = [];
     var counts = {pending: 0, approved: 0, rejected: 0,
                   revealed: 0};
     for (var name in records) {
@@ -1480,20 +1554,24 @@ function battlecoachAdminList(body) {
       if (counts.hasOwnProperty(record.status)) {
         counts[record.status]++;
       }
-      if (record.status === 'pending') {
-        // Explicit field pick: code_hash and key never list.
-        pending.push({character: record.character,
-                      server: record.server,
-                      contact: record.contact || '',
-                      created: record.created});
-      }
+      // Explicit field pick: code_hash and key never list.
+      var row = {character: record.character,
+                 server: record.server,
+                 contact: record.contact || '',
+                 created: record.created,
+                 status: record.status};
+      signups.push(row);
+      if (record.status === 'pending') pending.push(row);
     }
-    pending.sort(function(a, b) {
+    var byCreated = function(a, b) {
       return (Number(a.created) || 0) -
         (Number(b.created) || 0);
-    });
+    };
+    pending.sort(byCreated);
+    signups.sort(byCreated);
     return jsonOut({ok: true, pending: pending,
-                    counts: counts});
+                    signups: signups, counts: counts,
+                    obscure: bcObscureNames(props)});
   });
 }
 
@@ -1557,5 +1635,64 @@ function battlecoachAdminReject(body) {
     bcSignupAudit(props, 'reject', character);
     return jsonOut({ok: true, character: character,
                     status: 'rejected'});
+  });
+}
+
+// Revoke/delete a signup in ANY status (pending, approved,
+// revealed, rejected): deletes KEY_<Character> and the signup
+// record. Reject cannot do this for revealed signups — this
+// is the test-signup / remove-a-player path.
+function battlecoachAdminRevoke(body) {
+  return bcWithScriptLock(function() {
+    var props = PropertiesService.getScriptProperties();
+    var authError = bcAdminAuth(props, body);
+    if (authError) return jsonOut({ok: false, error: authError});
+    var character = bcNormalizeCharacter(body.character);
+    if (!character) {
+      return jsonOut({ok: false, error: 'bad character name'});
+    }
+    var records = bcPruneSignups(props);
+    var record = records[character.toLowerCase()];
+    var hasKey = !!props.getProperty('KEY_' + character);
+    if (!record && !hasKey) {
+      return jsonOut({ok: false, error: 'no signup for ' +
+        'this character'});
+    }
+    props.deleteProperty('KEY_' + character);
+    props.deleteProperty(bcSignupProp(character));
+    bcSignupAudit(props, 'revoke', character);
+    return jsonOut({ok: true, character: character,
+                    status: 'revoked'});
+  });
+}
+
+// Add/remove a character on the privacy obscure list.
+// Admin-only; the list is returned by admin_list only.
+function battlecoachAdminObscure(body, add) {
+  return bcWithScriptLock(function() {
+    var props = PropertiesService.getScriptProperties();
+    var authError = bcAdminAuth(props, body);
+    if (authError) return jsonOut({ok: false, error: authError});
+    var character = bcNormalizeCharacter(body.character);
+    if (!character) {
+      return jsonOut({ok: false, error: 'bad character name'});
+    }
+    var names = bcObscureNames(props);
+    var lower = character.toLowerCase();
+    var present = names.some(function(n) {
+      return n.toLowerCase() === lower;
+    });
+    if (add && !present) names.push(character);
+    if (!add) {
+      names = names.filter(function(n) {
+        return n.toLowerCase() !== lower;
+      });
+    }
+    props.setProperty('BC_OBSCURE', JSON.stringify(names));
+    bcSignupAudit(props, add ? 'obscure-add' : 'obscure-remove',
+                  character);
+    return jsonOut({ok: true, character: character,
+                    alias: bcObscureAlias(character),
+                    obscure: names});
   });
 }
