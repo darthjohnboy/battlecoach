@@ -258,7 +258,7 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.8. Author: Bruno.
+Version 1.12.9. Author: Bruno.
 
 ## Auto-upload to the BattleCoach site
 

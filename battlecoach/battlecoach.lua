@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.8
+BattleCoach v1.12.9
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.8'
+_addon.version = '1.12.9'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -380,30 +380,30 @@ local function snapshot_fight_copy(f)
             copy[k] = v
         end
     end
-    copy.events = tail_copy(f.events, 200)
-    copy.graph_events = tail_copy(f.graph_events, 300)
-    copy.boss_hp = tail_copy(f.boss_hp, 500)
-    copy.ws = tail_copy(f.ws, 500)
-    copy.ws_all = tail_copy(f.ws_all, 1000)
+    copy.events = tail_copy(f.events, 150)
+    copy.graph_events = tail_copy(f.graph_events, 200)
+    copy.boss_hp = tail_copy(f.boss_hp, 300)
+    copy.ws = tail_copy(f.ws, 250)
+    copy.ws_all = tail_copy(f.ws_all, 500)
     copy.recent = nil -- death-recap ring, rebuilds in seconds
     if type(f.party) == 'table' then
         local party = {}
         local horizon = math.max(0, os.time() - (f.start or 0)
-            - 600)
+            - 300)
         for id, e in pairs(f.party) do
             if type(e) == 'table' then
                 local ec = {}
                 for k, v in pairs(e) do ec[k] = v end
                 for _, key in ipairs({'dealt_b', 'taken_b',
-                                      'healed_b', 'active_b'}) do
+                                      'healed_b'}) do
                     local b = e[key]
                     if type(b) == 'table' then
                         local nb = {}
                         for sec, val in pairs(b) do
                             if type(sec) == 'number' then
                                 if sec < horizon then
-                                    local a = math.floor(sec / 15)
-                                        * 15
+                                    local a = math.floor(sec / 60)
+                                        * 60
                                     if key == 'active_b' then
                                         nb[a] = true
                                     else
@@ -414,8 +414,9 @@ local function snapshot_fight_copy(f)
                                 end
                             end
                         end
-                        nb._r = math.max(b._r or 0,
-                            math.floor(horizon / 15) * 15)
+                        nb._r15 = math.max(b._r15 or 0, horizon)
+                        nb._r60 = math.max(b._r60 or 0,
+                            math.floor(horizon / 60) * 60)
                         ec[key] = nb
                     end
                 end
@@ -433,11 +434,7 @@ persist_fight_snapshot = function()
     local name = self_character_name()
     local path = snapshot_path()
     if not name or not path then return false end
-    local out = {'return {saved_at=', tostring(os.time()),
-                 ',character=', string.format('%q', name),
-                 ',fight='}
-    serialize_value(snapshot_fight_copy(F), 0, out)
-    out[#out + 1] = '}\n'
+    if _addon._trim_memory then pcall(_addon._trim_memory, false) end
     pcall(function()
         if windower.create_dir then
             windower.create_dir((windower.addon_path or '')
@@ -446,8 +443,21 @@ persist_fight_snapshot = function()
     end)
     local fh = io.open(path, 'w')
     if not fh then return false end
-    fh:write(table.concat(out))
+    -- Stream in chunks: one giant fragment table + concat was a
+    -- transient allocation spike on long EP chains.
+    local out = {'return {saved_at=', tostring(os.time()),
+                 ',character=', string.format('%q', name),
+                 ',fight='}
+    local ok = pcall(function()
+        serialize_value(snapshot_fight_copy(F), 0, out)
+        out[#out + 1] = '}\n'
+        for i = 1, #out, 4096 do
+            fh:write(table.concat(out, '', i,
+                math.min(#out, i + 4095)))
+        end
+    end)
     fh:close()
+    if not ok then os.remove(path) return false end
     last_snapshot_at = os.time()
     return true
 end
@@ -1052,18 +1062,18 @@ end
 -- Batch-trim capped lists: table.remove(list, 1) on every
 -- insert past the cap shifts the whole array each time.
 local function trim_tail(list, cap)
-    if #list > cap + 64 then
-        local keep = {}
-        for i = #list - cap + 1, #list do
-            keep[#keep + 1] = list[i]
-        end
-        for i = 1, #list do list[i] = keep[i] end
+    if type(list) ~= 'table' then return list end
+    local n = #list
+    if n > cap + 32 then
+        local drop = n - cap
+        for i = 1, cap do list[i] = list[i + drop] end
+        for i = cap + 1, n do list[i] = nil end
     end
     return list
 end
 log_event = function(text)
     F.events[#F.events + 1] = stamp() .. ' ' .. text
-    trim_tail(F.events, 600)
+    trim_tail(F.events, 300)
 end
 
 local function add_to(tbl, name, dmg)
@@ -1105,33 +1115,37 @@ end
 -- drops for the old tail. Active-second buckets roll the same
 -- way (active_secs counter itself is exact and untouched).
 party_cache.rollup = function(e, sec)
-    if sec <= 600 then return end
-    if sec - (e._rolled_until or 0) < 60 then return end
-    local horizon = math.floor((sec - 600) / 5) * 5
+    -- v1.12.9 memory fix: 5s buckets after 10min still meant
+    -- ~3,360 keys/metric/entry at 4h, duplicated in fight +
+    -- EP party tables. Tiered now: 1s for 5min, 15s to 30min,
+    -- 60s beyond (~640 keys/metric/entry max at 4h, and the
+    -- count grows by 1/min after that, not 12/min).
+    if sec <= 300 then return end
+    if sec - (e._rolled_until or 0) < 30 then return end
     e._rolled_until = sec
-    for _, key in ipairs({'dealt_b', 'taken_b', 'healed_b',
-                          'active_b'}) do
+    local h15 = math.floor((sec - 300) / 15) * 15
+    local h60 = math.floor(math.max(0, sec - 1800) / 60) * 60
+    for _, key in ipairs({'dealt_b', 'taken_b', 'healed_b'}) do
         local b = e[key]
         if b then
             local old = {}
             for k in pairs(b) do
-                if type(k) == 'number' and k < horizon
-                   and k % 5 ~= 0 then
+                if type(k) == 'number' and k < h15
+                   and not (k >= h60 and k % 15 == 0)
+                   and not (k < h60 and k % 60 == 0) then
                     old[#old + 1] = k
                 end
             end
             for _, k in ipairs(old) do
-                local a = math.floor(k / 5) * 5
-                if key == 'active_b' then
-                    b[a] = true
-                else
-                    b[a] = (b[a] or 0) + b[k]
-                end
+                local w = k < h60 and 60 or 15
+                local a = math.floor(k / w) * w
+                b[a] = (b[a] or 0) + b[k]
                 b[k] = nil
             end
-            b._r = horizon
+            b._r15, b._r60, b._r = h15, h60, nil
         end
     end
+    e.active_b = {} -- v1.12.9: no longer populated
 end
 local function ep_party_entry(id)
     local e = EP.party[id]
@@ -1158,9 +1172,18 @@ local function ep_party_add(id, metric, amt)
     e[metric] = e[metric] + amt
     local b = e[metric .. '_b']
     b[sec] = (b[sec] or 0) + amt
-    if metric ~= 'taken' and not e.active_b[sec] then
-        e.active_b[sec] = true
+    if metric ~= 'taken' and e._last_active ~= sec then
+        e._last_active = sec
         e.active_secs = e.active_secs + 1
+    end
+    if metric == 'dealt' and EP._last_dealt_sec ~= sec then
+        local gap = EP._last_dealt_sec
+            and (sec - EP._last_dealt_sec - 1) or sec
+        if gap > (EP.longest_gap or 0) then
+            EP.longest_gap = gap
+        end
+        EP._last_dealt_sec = sec
+        EP.active_secs = (EP.active_secs or 0) + 1
     end
 end
 local function party_add(id, metric, amt)
@@ -1173,9 +1196,72 @@ local function party_add(id, metric, amt)
     e[metric] = e[metric] + amt
     local b = e[metric .. '_b']
     b[sec] = (b[sec] or 0) + amt
-    if metric ~= 'taken' and not e.active_b[sec] then
-        e.active_b[sec] = true
+    if metric ~= 'taken' and e._last_active ~= sec then
+        e._last_active = sec
         e.active_secs = e.active_secs + 1
+    end
+end
+
+-- v1.12.9: one place that caps/prunes every long-session
+-- structure. Called before snapshots and on any handler
+-- error; aggressive=true also drops dedupe rings/caches.
+_addon._trim_memory = function(aggressive)
+    local now = os.time()
+    trim_tail(F.events, 300)
+    trim_tail(F.graph_events, 400)
+    trim_tail(F.boss_hp, 1000)
+    trim_tail(F.ws, 500)
+    trim_tail(F.ws_all, 1000)
+    trim_tail(F.deaths, 100)
+    trim_tail(F.phases, 100)
+    local fsec = math.max(0, now - (F.start or now))
+    for _, e in pairs(F.party or {}) do
+        if type(e) == 'table' then
+            e._rolled_until = 0
+            party_cache.rollup(e, fsec)
+        end
+    end
+    for id, at in pairs(F.mobs or {}) do
+        if id ~= F.target_id
+           and (type(at) ~= 'number' or now - at > 180) then
+            F.mobs[id] = nil
+        end
+    end
+    for id, o in pairs(F.hate_obs or {}) do
+        local seen = math.max(o.victim_at or 0,
+            o.attacker_at or 0)
+        if id ~= F.target_id and now - seen > 180 then
+            F.hate_obs[id] = nil
+        end
+    end
+    if EP then
+        trim_tail(EP.graph_events, 400)
+        trim_tail(EP.ws, 500)
+        trim_tail(EP.ws_all, 1000)
+        trim_tail(EP.deaths, 100)
+        local esec = math.max(0, now - EP.start)
+        for _, e in pairs(EP.party or {}) do
+            if type(e) == 'table' then
+                e._rolled_until = 0
+                party_cache.rollup(e, esec)
+            end
+        end
+    end
+    if aggressive then
+        party_cache.rec = {fight = nil, sig = nil, recs = nil}
+        if collectgarbage then
+            pcall(collectgarbage, 'step', 200)
+        end
+    end
+end
+party_cache.guard_error = function(err)
+    pcall(_addon._trim_memory, true)
+    local now = os.time()
+    if now - (party_cache._guard_chat or 0) >= 60 then
+        party_cache._guard_chat = now
+        chat('trimmed session data after an error (' ..
+            tostring(err):sub(1, 60) ..
+            '). If this repeats, //lua reload battlecoach.')
     end
 end
 
@@ -1660,7 +1746,7 @@ local function graph_event(kind, who, detail, amt)
         at = math.max(0, os.time() - F.start), kind = kind,
         who = who or '', detail = detail or '', amt = amt or 0}
     F.graph_events[#F.graph_events + 1] = ev
-    trim_tail(F.graph_events, 800)
+    trim_tail(F.graph_events, 400)
     return ev
 end
 
@@ -1685,12 +1771,11 @@ local function note_sc(id, amt, detail)
         e.sc_count = (e.sc_count or 0) + 1
         EP.sc_party_damage = (EP.sc_party_damage or 0) + amt
         EP.sc_party_count = (EP.sc_party_count or 0) + 1
-        if #EP.graph_events < 800 then
-            EP.graph_events[#EP.graph_events + 1] = {
-                at = math.max(0, os.time() - EP.start),
-                kind = 'skillchain', who = mob_name(id),
-                detail = detail or '', amt = amt}
-        end
+        EP.graph_events[#EP.graph_events + 1] = {
+            at = math.max(0, os.time() - EP.start),
+            kind = 'skillchain', who = mob_name(id),
+            detail = detail or '', amt = amt}
+        trim_tail(EP.graph_events, 400)
     end
     graph_event('skillchain', mob_name(id), detail or '', amt)
 end
@@ -1715,7 +1800,7 @@ local function boss_hp_note(id)
     if mob.hpp ~= F.last_boss_hpp or at - F.last_boss_at >= 5 then
         F.boss_hp[#F.boss_hp + 1] = {at = at, hpp = mob.hpp,
             name = mob.name or F.target_name or ''}
-        trim_tail(F.boss_hp, 2000)
+        trim_tail(F.boss_hp, 1000)
         F.last_boss_at, F.last_boss_hpp = at, mob.hpp
     end
 end
@@ -2068,7 +2153,7 @@ end
 local function start_fight(target_id)
     if F.active then
         if target_id and is_enemy(target_id) then
-            F.mobs[target_id] = true
+            F.mobs[target_id] = os.time()
             note_enemy(F, target_id)
             if not F.target_id then
                 F.target_id = target_id
@@ -2096,7 +2181,7 @@ local function start_fight(target_id)
     rebuild_party_jobs()
     capture_jobs(F)
     if target_id and is_enemy(target_id) then
-        F.mobs[target_id] = true
+        F.mobs[target_id] = os.time()
         note_enemy(F, target_id)
     end
     log_event('fight start' ..
@@ -2130,7 +2215,7 @@ local function touch_combat(target_id)
     F.last_action = os.time()
     if target_id and is_npc(target_id) then
         ep_track(target_id)
-        F.mobs[target_id] = true
+        F.mobs[target_id] = os.time()
         note_enemy(F, target_id)
         if not F.target_id then
             F.target_id = target_id
@@ -2952,23 +3037,17 @@ end
 local function ep_stats()
     ep_poll(true)
     local dur = math.max(1, os.time() - EP.start)
-    local dealt, active = 0, {}
-    for _, e in pairs(EP.party) do
-        dealt = dealt + e.dealt
-        for sec in pairs(e.dealt_b) do active[sec] = true end
-    end
-    local active_secs, gap, longest = 0, 0, 0
-    for sec = 0, dur - 1 do
-        if active[sec] then
-            active_secs = active_secs + 1
-            if gap > longest then longest = gap end
-            gap = 0
-        else gap = gap + 1 end
-    end
-    if gap > longest then longest = gap end
+    local dealt = 0
+    for _, e in pairs(EP.party) do dealt = dealt + e.dealt end
+    -- v1.12.9: downtime tracked incrementally in
+    -- ep_party_add; rebuilding an active-second table and
+    -- looping every session second each panel tick was pure
+    -- allocation churn on multi-hour sessions.
+    local active_secs = math.min(dur, EP.active_secs or 0)
+    local tail_gap = EP._last_dealt_sec
+        and math.max(0, dur - 1 - EP._last_dealt_sec) or dur
+    local longest = math.max(EP.longest_gap or 0, tail_gap)
     local hrs = dur / 3600
-    -- dealt/dps are personal (v1.12.8: SC excluded, tracked
-    -- separately as party sc_damage/sc_count).
     return {duration = dur, dealt = dealt,
         dps = dealt / dur,
         sc_damage = EP.sc_party_damage or 0,
@@ -3011,6 +3090,7 @@ local function ep_start()
           sample_secs = 0, last_sample = 0, jobs = {},
           ws = {}, ws_all = {}, ws_count = 0, ws_all_count = 0,
         ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
+          active_secs = 0, longest_gap = 0,
           self_job = nil, zone = zname, zone_id = zid}
     rebuild_party_jobs()
     capture_jobs(EP)
@@ -3216,7 +3296,7 @@ is_skillchain_msg = function(m)
         or m == 732 or (m >= 767 and m <= 770))
 end
 
-windower.register_event('action', function(act)
+party_cache.on_action = function(act)
     if not act or not act.targets then return end
     proc_packet_seq = proc_packet_seq + 1
     local me = windower.ffxi.get_player()
@@ -3486,7 +3566,7 @@ windower.register_event('action', function(act)
                             interval = interval}
                         F.ws_all[#F.ws_all + 1] = ws_all_row
                         F.ws_all_count = (F.ws_all_count or 0) + 1
-                        trim_tail(F.ws_all, 2000)
+                        trim_tail(F.ws_all, 1000)
                         ws_event_row = graph_event('ws', who,
                             name, dmg)
                         if EP then
@@ -3510,7 +3590,7 @@ windower.register_event('action', function(act)
                                 ep_ws_all_row
                             EP.ws_all_count =
                                 (EP.ws_all_count or 0) + 1
-                            trim_tail(EP.ws_all, 2000)
+                            trim_tail(EP.ws_all, 1000)
                         end
                     end
                 end
@@ -3642,7 +3722,7 @@ windower.register_event('action', function(act)
                             and (ws_at - F.last_ws_at) or nil}
                     F.ws[#F.ws + 1] = ws_packet_row
                     F.ws_count = (F.ws_count or 0) + 1
-                    trim_tail(F.ws, 1000)
+                    trim_tail(F.ws, 500)
                     F.last_ws_at = ws_at
                     F.ws_tp_sum = F.ws_tp_sum + tp
                     if miss then F.ws_miss = F.ws_miss + 1 end
@@ -3660,7 +3740,7 @@ windower.register_event('action', function(act)
                                 and (ep_at - EP.last_ws_at) or nil}
                         EP.ws[#EP.ws + 1] = ep_ws_packet_row
                         EP.ws_count = (EP.ws_count or 0) + 1
-                        trim_tail(EP.ws, 1000)
+                        trim_tail(EP.ws, 500)
                         EP.last_ws_at = ep_at
                         EP.ws_tp_sum = (EP.ws_tp_sum or 0) + tp
                         if miss then
@@ -3843,6 +3923,10 @@ windower.register_event('action', function(act)
           end -- not skip_action
         end
     end
+end
+windower.register_event('action', function(act)
+    local ok, err = pcall(party_cache.on_action, act)
+    if not ok then party_cache.guard_error(err) end
 end)
 
 windower.register_event('action message',
@@ -3907,6 +3991,7 @@ windower.register_event('action message',
                         and death_recap(target_id, F.recent,
                             math.max(0, os.time() - F.start))
                         or nil}
+                trim_tail(F.deaths, 100)
                 log_event(who .. ' dies')
                 graph_event('death', who, 'killed by ' .. mob_name(actor_id), 0)
                 F.last_action = os.time() -- death = last action
@@ -4172,7 +4257,7 @@ local function sample()
         if cur_id and cur_id ~= F.target_id then
             F.target_id = cur_id
             F.target_name = mob_name(cur_id)
-            F.mobs[cur_id] = true
+            F.mobs[cur_id] = os.time()
             if F.hate_mob_id ~= cur_id then
                 F.hate_holder, F.hate_src = nil, nil
             end
@@ -4780,7 +4865,7 @@ windower.register_event('mouse', function(mtype, x, y, delta, blocked)
     return true
 end)
 
-windower.register_event('prerender', function()
+party_cache.on_prerender = function()
     local me = windower.ffxi.get_player()
     local tp = me and me.vitals and me.vitals.tp or 0
     if tp >= 1000 then tp_cache, tp_cache_at = tp, os.time() end
@@ -4794,6 +4879,10 @@ windower.register_event('prerender', function()
     else
         skin_sync_visuals() -- keep frame glued while dragging
     end
+end
+windower.register_event('prerender', function()
+    local ok, err = pcall(party_cache.on_prerender)
+    if not ok then party_cache.guard_error(err) end
 end)
 
 -- Optional sticky-tag clearing: leaving an HTMB/Ambuscade arena

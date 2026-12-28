@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.12.9
+
+- Long EP session memory fix (Lua memory error spam):
+  party buckets now roll up tiered (1s for 5 minutes, 15s
+  to 30 minutes, 60s beyond) instead of 5s forever, the
+  active-second bucket table is gone (counter only), EP
+  downtime is tracked incrementally instead of rebuilding
+  an active-second table every panel tick, mob/hate
+  tracking prunes after 3 minutes, and timeline/WS/graph/
+  death lists cap tighter. Simulated 4-hour session:
+  bucket keys 134,688 -> 16,872, bucket memory ~6.7MB ->
+  ~1.0MB, totals exact. Snapshot writes stream in chunks
+  after trimming. Action/prerender handlers are pcall-
+  guarded: an error auto-trims session data and prints at
+  most once a minute instead of spamming every frame.
+
 ## 1.12.8
 
 - Skillchain damage is now separate from personal DPS.

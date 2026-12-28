@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.12.8
+-- BattleCoach graph module v1.12.9
 -- FFLogs-style party DPS report, no CDN. Tables render in Lua;
 -- chart/timeline data loads ONCE from fight_<character>.json
 -- beside the HTML (v1.12.4: buckets used to be stored 3x - in
@@ -77,20 +77,23 @@ local function rows_for(f, metric, dur)
     return rows, total
 end
 
--- Rolled buckets (v1.12.4): seconds before b._r are stored as
--- 5s totals on the aligned second; spread evenly so totals and
--- the 10s rolling graph stay right at lower resolution.
+-- Rolled buckets: v1.12.9 tiered (60s before b._r60, 15s
+-- before b._r15, 1s after); legacy b._r = 5s totals. Spread
+-- evenly so totals/rolling graph stay right.
+local function bucket_width(b, sec)
+    if not b then return 1 end
+    if b._r60 and sec < b._r60 then return 60 end
+    if b._r15 and sec < b._r15 then return 15 end
+    if b._r and sec < b._r then return 5 end
+    return 1
+end
 local function bucket_at(b, sec, dur)
     if not b then return 0 end
-    local v
-    if b._r and sec < b._r then
-        v = (b[math.floor(sec / 5) * 5] or 0) / 5
-    else
-        v = b[sec] or 0
-    end
+    local w = bucket_width(b, sec)
+    local v = (b[math.floor(sec / w) * w] or 0) / w
     if sec == dur - 1 then
         for k, amt in pairs(b) do
-            if type(k) == 'number' and k >= dur and k >= (b._r or 0) then
+            if type(k) == 'number' and k >= dur then
                 v = v + amt
             end
         end
@@ -733,19 +736,19 @@ function graph.json(f)
     local function buckets(b)
         local d = {}
         for sec = 0, dur - 1 do
+            local w = bucket_width(b, sec)
             local v
-            if b and b._r and sec < b._r then
+            if w > 1 then
                 -- integer-exact: remainder on first seconds
-                local total = b[math.floor(sec / 5) * 5] or 0
-                local base = math.floor(total / 5)
-                v = base + (sec % 5 < total - base * 5 and 1 or 0)
+                local total = b[math.floor(sec / w) * w] or 0
+                local base = math.floor(total / w)
+                v = base + (sec % w < total - base * w and 1 or 0)
             else
                 v = bucket_at(b, sec, dur)
             end
-            if sec == dur - 1 and b and b._r and sec < b._r then
+            if sec == dur - 1 and w > 1 then
                 for k, amt in pairs(b) do
-                    if type(k) == 'number' and k >= dur
-                       and k >= b._r then
+                    if type(k) == 'number' and k >= dur then
                         v = v + amt
                     end
                 end
