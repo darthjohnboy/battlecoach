@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.12.8
+
+- Skillchain damage is now separate from personal DPS.
+  Personal dealt/DPS (panel, report, party rows, EP
+  sessions, WS efficiency total/avg/dmg-per-TP) never
+  includes skillchains - unlike parsers that fold SC into
+  the closer, closing a big chain no longer inflates your
+  DPS. The local graph's Damage Done table shows a
+  Skillchain pseudo-row with the party total, an
+  "SC closed" column for what each player closed, share %
+  over personal+SC, and a Total row that reconciles
+  personal + SC. The chat report gets a "Party skillchains
+  xN for X (separate from personal DPS)" line. Fight JSON
+  adds `"sc_separate":true` plus top-level party
+  `sc_damage`/`sc_count` (per-player `sc_damage`/`sc_count`
+  still mean SC closed, and each WS row keeps its `sc`
+  field); EP session JSON carries the same fields. A
+  mid-fight snapshot from before the update has its SC
+  backed out of dealt totals on restore.
+
 ## 1.12.7
 
 - Coach thresholds scale with fight length and party size

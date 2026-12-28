@@ -88,8 +88,8 @@ choice is saved.
 - Boss HP% timeline overlaid on the DPS graph
 - Mechanic timeline: enemy ready/cast/use, self-buffs, debuffs landing, hate flips
 - Party buff AND debuff uptime by player
-- Skillchain damage per player (amount x count) + skillchain timeline events
-- WS efficiency: damage per 1000 TP, held-TP count, intervals
+- Skillchain damage separate from personal DPS: party Skillchain total + SC closed per player (amount x count) + skillchain timeline events. Personal dealt/DPS never includes skillchains - unlike parsers that fold SC into the closer, closing a big chain doesn't inflate your DPS, and the party total still reconciles (personal + SC)
+- WS efficiency: personal WS damage per 1000 TP, held-TP count, intervals (skillchain damage shown separately, never added in)
 - Death recap: last 15 seconds of damage/heals/debuffs before a death
 - Parse stats per player: melee/ranged accuracy + crit, multi-attack rounds by hand, WS/JA/spell/magic-burst per ability (uses, avg, max, misses), enfeeble land/resist, additional-effect + spike/counter damage, and defense (evade/parry/block/intimidate/absorb/Retaliation) - Parse tab on the site + local graph, toggle with `//coach feature parse on|off`
 
@@ -192,7 +192,10 @@ member, click legend names to toggle, boss HP% dashed overlay),
 and tabs for Damage Done, Damage Taken, Healing, Deaths (with
 last-15s recap), Buffs (party buff + debuff uptime), WS
 (efficiency) and Timeline (mechanic filter). Table shows amount,
-%, active %, DPS and deaths, FFLogs-style.
+%, active %, DPS and deaths, FFLogs-style. Damage Done rows are
+personal DPS (skillchains excluded) plus a Skillchain row with
+the party total and an SC closed column per player; share % is
+over personal + skillchain, and the Total row reconciles both.
 
 `//coach graph` re-exports the current/last fight and prints the
 path; `//coach graph open` also tries to open it in your browser.
@@ -216,7 +219,7 @@ browser - it is self-contained, no internet needed.
 ## The panel
 
 Colored sections at a glance: fight state (IDLE / FIGHT / DONE),
-your DPS/accuracy/WS, damage taken and biggest hit, hate and HP,
+your personal DPS (skillchains excluded)/accuracy/WS, damage taken and biggest hit, hate and HP,
 the coach's top recommendations live, and the last events.
 Footer buttons: [Report] [Log] [Auto] [Live] [AoE] [Graph] [Feat] [Hide] - click them ([Feat] lists feature toggles).
 Drag the panel anywhere else to move it; position is saved.
@@ -264,7 +267,7 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.7. Author: Bruno.
+Version 1.12.8. Author: Bruno.
 
 ## Auto-upload to the BattleCoach site
 

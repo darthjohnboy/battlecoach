@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.12.4
+-- BattleCoach graph module v1.12.8
 -- FFLogs-style party DPS report, no CDN. Tables render in Lua;
 -- chart/timeline data loads ONCE from fight_<character>.json
 -- beside the HTML (v1.12.4: buckets used to be stored 3x - in
@@ -97,24 +97,50 @@ local function bucket_at(b, sec, dur)
     end
     return v
 end
-local function table_html(rows, total, dur, unit)
+-- v1.12.8 skillchain separation: dealt rows are PERSONAL
+-- damage (SC excluded). The Damage Done table adds a
+-- Skillchain pseudo-row with the party SC total, share %
+-- uses personal+SC as the denominator, and the Total row
+-- reconciles personal + SC. "SC closed" is per-player
+-- chains closed (amount x count), already inside the
+-- Skillchain row - it is not added again.
+local function table_html(rows, total, dur, unit,
+                          sc_total, sc_count)
     local show_sc = unit == 'DPS'
-    local h = {'<table><thead><tr><th>Parse %</th><th>Name</th>' ..
+    sc_total = show_sc and (sc_total or 0) or 0
+    sc_count = show_sc and (sc_count or 0) or 0
+    local grand = total + sc_total
+    local h = {}
+    if show_sc then
+        h[#h + 1] = '<p class="note">Personal DPS excludes ' ..
+            'skillchain damage. The Skillchain row is the ' ..
+            'party total; SC closed is what each player ' ..
+            'closed (already in that row).</p>'
+    end
+    h[#h + 1] = '<table><thead><tr><th>Parse %</th><th>Name</th>' ..
         '<th class="amt">Amount</th>' ..
-        (show_sc and '<th>Skillchain</th>' or '') ..
+        (show_sc and '<th>SC closed</th>' or '') ..
         '<th>Active</th><th>' .. unit ..
-        '</th><th>Deaths</th></tr></thead><tbody>'}
+        '</th><th>Deaths</th></tr></thead><tbody>'
     local maxamt = rows[1] and rows[1].amount or 1
-    for i, r in ipairs(rows) do
-        local parse = total > 0 and
-            math.floor(r.amount * 100 / total + 0.5) or 0
-        h[#h + 1] = string.format(
-            '<tr><td class="parse">%d</td>' ..
-            '<td class="name" style="color:%s">%s</td>' ..
+    if sc_total > maxamt then maxamt = sc_total end
+    local function amount_cell(amount, color)
+        local share = grand > 0 and amount * 100 / grand or 0
+        return string.format(
             '<td class="amt"><span class="pct">%.2f%%</span>' ..
             '<span class="barwrap"><span class="bar" ' ..
             'style="width:%.1f%%;background:%s"></span></span>' ..
-            '<span class="amtv">%s</span></td>' ..
+            '<span class="amtv">%s</span></td>',
+            share,
+            maxamt > 0 and amount * 100 / maxamt or 0, color,
+            num(amount))
+    end
+    for i, r in ipairs(rows) do
+        local parse = grand > 0 and
+            math.floor(r.amount * 100 / grand + 0.5) or 0
+        h[#h + 1] = string.format(
+            '<tr><td class="parse">%d</td>' ..
+            '<td class="name" style="color:%s">%s</td>%s' ..
             (show_sc and '<td>%s</td>' or '%s') ..
             '<td>%.2f%%</td><td class="dps">%s</td><td>%d</td></tr>',
             parse, r.color, esc(r.name) ..
@@ -125,25 +151,35 @@ local function table_html(rows, total, dur, unit)
                          ('/' .. esc(r.sub_job) ..
                           ((r.sub_job_level or 0) > 0
                               and r.sub_job_level or '')) or '') ..
-                     '</span>') or ''), r.pct,
-            maxamt > 0 and r.amount * 100 / maxamt or 0, r.color,
-            num(r.amount),
+                     '</span>') or ''),
+            amount_cell(r.amount, r.color),
             show_sc and (num(r.sc_damage) ..
                 ((r.sc_count or 0) > 0
                     and ' x' .. r.sc_count or '')) or '',
             r.active, num(r.dps), r.deaths)
     end
-    local sc_total = 0
-    for _, r in ipairs(rows) do
-        sc_total = sc_total + (r.sc_damage or 0)
+    if show_sc and sc_total > 0 then
+        local parse = grand > 0 and
+            math.floor(sc_total * 100 / grand + 0.5) or 0
+        h[#h + 1] = string.format(
+            '<tr><td class="parse">%d</td>' ..
+            '<td class="name">Skillchain%s</td>%s' ..
+            '<td>-</td><td>-</td>' ..
+            '<td class="dps">%s</td><td></td></tr>',
+            parse,
+            sc_count > 0 and (' x' .. sc_count) or '',
+            amount_cell(sc_total, '#bdbdbd'),
+            num(sc_total / dur))
     end
     h[#h + 1] = string.format(
         '<tr class="total"><td></td><td>Total</td>' ..
         '<td class="amt"><span class="amtv">%s</span></td>' ..
         (show_sc and '<td>%s</td>' or '%s') ..
         '<td>%ds</td><td class="dps">%s</td><td></td></tr>',
-        num(total), show_sc and num(sc_total) or '',
-        dur, num(total / dur))
+        num(grand),
+        show_sc and (num(sc_total) ..
+            (sc_count > 0 and (' x' .. sc_count) or '')) or '',
+        dur, num(grand / dur))
     h[#h + 1] = '</tbody></table>'
     return table.concat(h, '\n')
 end
@@ -151,6 +187,16 @@ end
 function graph.html(f, json_name)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local dealt, dealt_total = rows_for(f, 'dealt', dur)
+    local sc_party_damage = f.sc_party_damage
+    local sc_party_count = f.sc_party_count
+    if sc_party_damage == nil or sc_party_count == nil then
+        sc_party_damage, sc_party_count = 0, 0
+        for _, r in ipairs(dealt) do
+            sc_party_damage = sc_party_damage
+                + (r.sc_damage or 0)
+            sc_party_count = sc_party_count + (r.sc_count or 0)
+        end
+    end
     local taken, taken_total = rows_for(f, 'taken', dur)
     local healed, healed_total = rows_for(f, 'healed', dur)
     local title = esc(f.target_name or 'Fight') ..
@@ -264,7 +310,9 @@ function graph.html(f, json_name)
     -- WS efficiency tab (v1.9)
     local wh = {'<p class="note">Party weapon skills. TP (and ' ..
         'dmg/1000 TP) is only observable for the recording ' ..
-        'character; held = fired at 2000+ TP.</p>'}
+        'character; held = fired at 2000+ TP. Damage, avg ' ..
+        'and dmg/1000 TP are personal WS damage only; SC ' ..
+        'is shown separately and never added in.</p>'}
     if f.ws_all and #f.ws_all > 0 then
         wh[#wh + 1] = '<table><thead><tr><th>At</th><th>Who</th>' ..
             '<th>WS</th><th>Damage</th><th>SC</th><th>TP</th>' ..
@@ -279,8 +327,7 @@ function graph.html(f, json_name)
                 w.miss and ' MISS' or '', w.dmg or 0, w.sc or 0,
                 (w.tp or 0) > 0 and tostring(w.tp) or '-',
                 (w.tp or 0) > 0 and tostring(math.floor(
-                    ((w.dmg or 0) + (w.sc or 0))
-                    / (w.tp / 1000))) or '-',
+                    (w.dmg or 0) / (w.tp / 1000))) or '-',
                 w.interval and (w.interval .. 's') or '-')
         end
         wh[#wh + 1] = '</tbody></table>'
@@ -289,7 +336,7 @@ function graph.html(f, json_name)
     else
         local tot, held = 0, 0
         for _, w in ipairs(f.ws) do
-            tot = tot + (w.dmg or 0) + (w.sc or 0)
+            tot = tot + (w.dmg or 0) -- personal WS dmg only
             if (w.tp or 0) >= 2000 then held = held + 1 end
         end
         wh[#wh + 1] = string.format(
@@ -309,7 +356,7 @@ function graph.html(f, json_name)
                 math.floor((w.at or 0) / 60), (w.at or 0) % 60,
                 esc(w.name), w.miss and ' MISS' or '', w.dmg or 0,
                 w.sc or 0, w.tp or 0,
-                (w.tp or 0) > 0 and ((w.dmg or 0) + (w.sc or 0))
+                (w.tp or 0) > 0 and (w.dmg or 0)
                     / (w.tp / 1000) or 0,
                 w.interval and (w.interval .. 's') or '-')
         end
@@ -661,7 +708,8 @@ draw();
     tpl = tpl:gsub('__TITLE__', title)
     tpl = tpl:gsub('__MINS__', mins)
     tpl = tpl:gsub('__DEALT_TABLE__', function()
-        return table_html(dealt, dealt_total, dur, 'DPS') end)
+        return table_html(dealt, dealt_total, dur, 'DPS',
+            sc_party_damage, sc_party_count) end)
     tpl = tpl:gsub('__TAKEN_TABLE__', function()
         return table_html(taken, taken_total, dur, 'Taken/s') end)
     tpl = tpl:gsub('__HEALED_TABLE__', function()
@@ -775,7 +823,7 @@ function graph.json(f)
     end
     local ws_list, ws_tot, ws_held = {}, 0, 0
     for _, w in ipairs(f.ws or {}) do
-        ws_tot = ws_tot + (w.dmg or 0) + (w.sc or 0)
+        ws_tot = ws_tot + (w.dmg or 0) -- personal only
         if (w.tp or 0) >= 2000 then ws_held = ws_held + 1 end
         ws_list[#ws_list + 1] = string.format(
             '{"at":%s,"name":%s,"dmg":%s,"sc":%s,"tp":%s,' ..
@@ -826,12 +874,15 @@ function graph.json(f)
             '{"kills":%s,"kills_per_hour":%.1f,"ep":%s,' ..
             '"ep_per_hour":%.1f,"downtime_secs":%s,' ..
             '"downtime_pct":%.1f,"longest_gap_secs":%s,' ..
-            '"active_secs":%s,"top_mob":%s,"top_mob_kills":%s}',
+            '"active_secs":%s,"top_mob":%s,"top_mob_kills":%s,' ..
+            '"sc_separate":true,"sc_damage":%s,"sc_count":%s}',
             num(st.kills), st.kills_per_hour or 0, num(st.ep),
             st.ep_per_hour or 0, num(st.downtime_secs),
             st.downtime_pct or 0, num(st.longest_gap_secs),
             num(st.active_secs), jesc(st.top_mob or ''),
-            num(st.top_mob_kills))
+            num(st.top_mob_kills),
+            num(st.sc_damage or f.sc_party_damage),
+            num(st.sc_count or f.sc_party_count))
     end
     local jobs = {}
     for who, info in pairs(f.jobs or {}) do
@@ -842,6 +893,18 @@ function graph.json(f)
                 jesc(who), jesc(info.job or ''),
                 jesc(info.sub_job or ''), num(info.job_level),
                 num(info.sub_job_level))
+        end
+    end
+    -- v1.12.8: party dealt is personal; skillchains ride
+    -- separately so the site never folds SC into a player.
+    local sc_party_damage = f.sc_party_damage
+    local sc_party_count = f.sc_party_count
+    if sc_party_damage == nil or sc_party_count == nil then
+        sc_party_damage, sc_party_count = 0, 0
+        for _, p in pairs(f.party or {}) do
+            sc_party_damage = sc_party_damage
+                + (p.sc_damage or 0)
+            sc_party_count = sc_party_count + (p.sc_count or 0)
         end
     end
     local sj = f.self_job or {}
@@ -855,6 +918,7 @@ function graph.json(f)
         '{"version":1,"uploader":%s,"target":%s,"category":%s,"zone":%s,' ..
         '"difficulty":%s,' ..
         '"duration":%d,"started":%d,"session":%s,' ..
+        '"sc_separate":true,"sc_damage":%s,"sc_count":%s,' ..
         '"sample_secs":%s,"party":[%s],"deaths":[%s],"buffs":{%s},' ..
         '"party_buffs":{%s},"party_debuffs":{%s},' ..
         '"boss_hp":[%s],"boss_name":%s,"ws_efficiency":%s,' ..
@@ -867,6 +931,7 @@ function graph.json(f)
         jesc((f.category == 'High Tier BF'
             or f.category == 'Ambuscade') and f.difficulty or ''),
         dur, f.start or 0, session,
+        num(sc_party_damage), num(sc_party_count),
         num(f.sample_secs or dur), table.concat(party, ','),
         table.concat(deaths, ','), table.concat(buffs, ','),
         table.concat(party_buffs, ','),

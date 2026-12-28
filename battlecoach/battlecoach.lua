@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.7
+BattleCoach v1.12.8
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.7'
+_addon.version = '1.12.8'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -274,6 +274,10 @@ local function new_fight(now)
         low_hp_secs = 0, min_hpp = 100, dispels = 0,
         silences = 0, stuns = 0, cures_cast = 0,
         interrupts = 0, skillchains = 0, sc_damage = 0,
+        -- v1.12.8: skillchains are separate from personal
+        -- dealt/DPS. skillchains/sc_damage = chains YOU
+        -- closed; sc_party_* = whole-party totals.
+        sc_party_damage = 0, sc_party_count = 0,
         mobs = {}, -- enemy ids involved in THIS fight
         party = {}, -- v1.4 graph: per-friendly buckets
         phases = {}, graph_events = {}, -- Aminon analysis
@@ -482,6 +486,26 @@ local function restore_fight_snapshot()
     end
     local restored = new_fight(snap.fight.start)
     for k, v in pairs(snap.fight) do restored[k] = v end
+    if snap.fight.sc_party_damage == nil then
+        -- Pre-v1.12.8 snapshot: dealt included skillchain
+        -- damage. Back it out of the totals so personal DPS
+        -- stays personal after the update reload; per-second
+        -- buckets keep the old SC (timing unknown), totals
+        -- and the party SC row reconcile from here.
+        local sc_dmg, sc_cnt = 0, 0
+        for _, e in pairs(restored.party or {}) do
+            if type(e) == 'table' then
+                sc_dmg = sc_dmg + (e.sc_damage or 0)
+                sc_cnt = sc_cnt + (e.sc_count or 0)
+                e.dealt = math.max(0,
+                    (e.dealt or 0) - (e.sc_damage or 0))
+            end
+        end
+        restored.dealt = math.max(0,
+            (restored.dealt or 0) - (restored.sc_damage or 0))
+        restored.sc_party_damage = sc_dmg
+        restored.sc_party_count = sc_cnt
+    end
     restored.active = true
     restored.ended = nil
     -- Grace period: do not quiet-end on the first sample just
@@ -922,7 +946,8 @@ local function is_friendly(id, ids)
 end
 
 -- Owner of a pet (wyvern/avatar/luopan) via party pet_index.
--- Skillchain damage a pet closes is credited to its owner:
+-- A skillchain a pet closes is recorded as closed by its
+-- owner (separate from personal dealt since v1.12.8):
 -- the breath packet often lands before the master's WS packet
 -- carrying the same SC, and first-wins dedupe alone diverted
 -- the chain to the wyvern (Rygor, Dec 26).
@@ -1108,7 +1133,7 @@ party_cache.rollup = function(e, sec)
         end
     end
 end
-local function ep_party_add(id, metric, amt)
+local function ep_party_entry(id)
     local e = EP.party[id]
     if not e then
         e = {name = mob_name(id), dealt = 0, taken = 0, healed = 0,
@@ -1124,6 +1149,10 @@ local function ep_party_add(id, metric, amt)
         e.job_level, e.sub_job_level =
             info.job_level, info.sub_job_level
     end
+    return e
+end
+local function ep_party_add(id, metric, amt)
+    local e = ep_party_entry(id)
     local sec = math.max(0, os.time() - EP.start)
     party_cache.rollup(e, sec)
     e[metric] = e[metric] + amt
@@ -1156,8 +1185,9 @@ end
 -- 2013-2016, F.R): redistribution with attribution, no
 -- endorsement implied. Aggregates only, keyed by player id
 -- (Parse truncated names to 10 chars and used a pseudo-player
--- for skillchains; Coach keeps full names and credits the
--- closer). Toggle: //coach feature parse on|off.
+-- for skillchains; Coach keeps full names and records SC
+-- closed per player, separate from personal dealt since
+-- v1.12.8). Toggle: //coach feature parse on|off.
 local is_skillchain_msg -- forward (defined with action handler)
 local PARSE_MSG = {
     melee_hit = {[1]=true}, melee_crit = {[67]=true},
@@ -1247,14 +1277,7 @@ local function parse_entries(id)
         out[#out + 1] = e.parse
     end
     if EP then
-        local e = EP.party[id]
-        if not e then
-            e = {name = mob_name(id), dealt = 0, taken = 0,
-                 healed = 0, dealt_b = {}, taken_b = {},
-                 healed_b = {}, sc_damage = 0, sc_count = 0,
-                 active_secs = 0, active_b = {}, deaths = 0}
-            EP.party[id] = e
-        end
+        local e = ep_party_entry(id)
         e.parse = e.parse or new_parse()
         out[#out + 1] = e.parse
     end
@@ -1642,19 +1665,26 @@ local function graph_event(kind, who, detail, amt)
 end
 
 
--- v1.9.2 skillchain damage: SC was already credited to the
--- closer's dealt total, but never appeared as its own timeline
--- event or per-player column. Record both (fight + EP session).
+-- v1.12.8 skillchain separation: SC damage is NOT personal
+-- dealt/DPS (other parsers either fold it into the closer or
+-- show a pseudo-player; Coach does the latter). note_sc only
+-- records who closed it (per-player sc_damage/sc_count, the
+-- "SC closed" column) plus whole-party totals for the
+-- Skillchain row / report / JSON. Fight + EP session.
 local function note_sc(id, amt, detail)
-    if F.party[id] then
-        local e = F.party[id]
+    if F.active then
+        local e = party_entry(id)
         e.sc_damage = (e.sc_damage or 0) + amt
         e.sc_count = (e.sc_count or 0) + 1
+        F.sc_party_damage = (F.sc_party_damage or 0) + amt
+        F.sc_party_count = (F.sc_party_count or 0) + 1
     end
-    if EP and EP.party[id] then
-        local e = EP.party[id]
+    if EP then
+        local e = ep_party_entry(id)
         e.sc_damage = (e.sc_damage or 0) + amt
         e.sc_count = (e.sc_count or 0) + 1
+        EP.sc_party_damage = (EP.sc_party_damage or 0) + amt
+        EP.sc_party_count = (EP.sc_party_count or 0) + 1
         if #EP.graph_events < 800 then
             EP.graph_events[#EP.graph_events + 1] = {
                 at = math.max(0, os.time() - EP.start),
@@ -1723,13 +1753,15 @@ local function death_recap(id, store, now_at)
     return out
 end
 -- v1.9 WS efficiency summary (your WS only; TP is only
--- observable for yourself).
+-- observable for yourself). v1.12.8: total/avg/dmg-per-TP
+-- are personal WS damage only; the sc field stays on each
+-- WS row for reference but never inflates efficiency.
 local function ws_efficiency(f)
     local n = #(f.ws or {})
     if n == 0 then return nil end
     local total, hits, held, intervals, int_n = 0, 0, 0, 0, 0
     for _, w in ipairs(f.ws) do
-        total = total + (w.dmg or 0) + (w.sc or 0)
+        total = total + (w.dmg or 0)
         if not w.miss then hits = hits + 1 end
         if (w.tp or 0) >= 2000 then held = held + 1 end
         if w.interval then
@@ -2457,9 +2489,23 @@ local function report_lines(f)
             f.boss_name or f.target_name or 'target',
             first.hpp, last.hpp, #f.boss_hp)
     end
-    if f.skillchains > 0 then
+    local sc_party_count = f.sc_party_count
+    local sc_party_damage = f.sc_party_damage
+    if sc_party_count == nil or sc_party_damage == nil then
+        -- Older/restored fight without party totals: sum the
+        -- per-player SC closed counters.
+        sc_party_count, sc_party_damage = 0, 0
+        for _, e in pairs(f.party or {}) do
+            sc_party_count = sc_party_count + (e.sc_count or 0)
+            sc_party_damage = sc_party_damage
+                + (e.sc_damage or 0)
+        end
+    end
+    if sc_party_count > 0 then
         lines[#lines + 1] = string.format(
-            'Skillchains x%d for %d', f.skillchains, f.sc_damage)
+            'Party skillchains x%d for %d '
+            .. '(separate from personal DPS)',
+            sc_party_count, sc_party_damage)
     end
     if feature_on('parse') then
         local me = windower.ffxi.get_player()
@@ -2921,8 +2967,13 @@ local function ep_stats()
     end
     if gap > longest then longest = gap end
     local hrs = dur / 3600
+    -- dealt/dps are personal (v1.12.8: SC excluded, tracked
+    -- separately as party sc_damage/sc_count).
     return {duration = dur, dealt = dealt,
-        dps = dealt / dur, kills = EP.kills,
+        dps = dealt / dur,
+        sc_damage = EP.sc_party_damage or 0,
+        sc_count = EP.sc_party_count or 0,
+        kills = EP.kills,
         kills_per_hour = EP.kills / hrs, ep = EP.ep,
         ep_per_hour = EP.ep / hrs,
         downtime_secs = dur - active_secs,
@@ -2953,6 +3004,7 @@ local function ep_start()
         ep_status_line()); return end
     local zid, zname = current_zone()
     EP = {start = os.time(), party = {}, kills = 0, ep = 0,
+          sc_party_damage = 0, sc_party_count = 0,
           deaths = {}, graph_events = {}, kill_names = {},
           tracked = {}, recent_kills = {}, buff_secs = {},
           party_buffs = {}, party_debuffs = {}, recent = {},
@@ -2976,6 +3028,8 @@ local function ep_stop()
     S.category, S.important, S.session = 'Exemplar', true, st
     S.zone, S.zone_id = EP.zone, EP.zone_id
     S.party, S.deaths = EP.party, EP.deaths
+    S.sc_party_damage = EP.sc_party_damage or 0
+    S.sc_party_count = EP.sc_party_count or 0
     -- v1.10.3: WS efficiency was always empty on EP sessions:
     -- self WS landed in the per-mob fight (reset each chain)
     -- and the session export carried a fresh empty ws list.
@@ -3328,8 +3382,9 @@ windower.register_event('action', function(act)
                         spike_dup = spike_dup,
                         spike_credit_id = spike_credit_id})
                 -- Additional-effect and spike (counter/Reprisal/
-                -- Retaliation) damage is the friendly's damage:
-                -- credit dealt like skillchains already are.
+                -- Retaliation) damage is the friendly's own
+                -- damage: credit personal dealt. Skillchains
+                -- are separate (v1.12.8, see note_sc).
                 if actor_friendly and not add_dup
                    and a.has_add_effect
                    and PARSE_MSG.add_effect[a.add_effect_message]
@@ -3513,15 +3568,15 @@ windower.register_event('action', function(act)
                and actor_friendly and is_enemy(t.id)
                and involved then
                 if not F.active then touch_combat(t.id) end
-                party_add(sc_credit_id, 'dealt',
-                    a.add_effect_param)
+                -- v1.12.8: no party_add 'dealt' here - SC is
+                -- not the closer's personal damage.
                 note_sc(sc_credit_id, a.add_effect_param,
                     skillchain_name(a.add_effect_message)
                     .. ' (' .. name .. ')')
                 if sc_credit_id == me.id then
                     F.skillchains = F.skillchains + 1
                     F.sc_damage = F.sc_damage + a.add_effect_param
-                    F.dealt = F.dealt + a.add_effect_param
+                    -- F.dealt stays personal: no SC add.
                     -- category 3 attaches in the WS branch below,
                     -- after the current WS row exists
                     if actor_is_me
