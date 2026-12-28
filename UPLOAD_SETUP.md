@@ -1,9 +1,11 @@
 # VanaLogs upload setup
 
-Battle logs and coaching for Final Fantasy XI. Formerly BattleCoach (renamed in v1.13.0); the
-addon folder, file names and config keep the legacy
-`battlecoach` name so existing installs carry over.
-`//coach` / `//blog` still work; `//vana` is a new alias.
+Battle logs and coaching for Final Fantasy XI. Formerly BattleCoach (renamed in v1.13.0;
+addon folder renamed in v1.13.1 to `vanalogs/` - first load copies settings,
+`upload_config.json` and queued fights from the old `../battlecoach/data/`). The
+addon folder is `Windower/addons/vanalogs/`
+(`//lua load vanalogs`); `//vana` is the main command and
+`//coach` / `//blog` / `//battlecoach` still work as aliases.
 
 Two separate paths. **Beta users:** Part A only — you never
 touch Google Apps Script. **Darthjohnboy:** Part B is the receiver
@@ -36,13 +38,13 @@ surgery only you can do.
      (Darthjohnboy) in game / Discord / FFXIAH.
 2. Download VanaLogs from
    <https://github.com/darthjohnboy/battlecoach> and put the
-   `battlecoach` folder in `Windower/addons/`, files directly
-   in `Windower/addons/battlecoach/` — not nested in a second
-   `battlecoach/` folder. After this first install it
+   `vanalogs` folder in `Windower/addons/`, files directly
+   in `Windower/addons/vanalogs/` — not nested in a second
+   `vanalogs/` folder. After this first install it
    auto-updates from GitHub, and the upload helper updates
    itself too (settings/config/data are never touched).
 3. Save the config you downloaded when you revealed your key
-   as `data/upload_config.json` in the `battlecoach` folder —
+   as `data/upload_config.json` in the `vanalogs` folder —
    it already has your character, key and receiver URL filled
    in. (No download? Copy `upload_config.example.json` in that
    folder to `data/upload_config.json` and edit it by hand.)
@@ -64,7 +66,7 @@ surgery only you can do.
      <https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>)
    - `helper_auto_update` — leave `true` to let the upload
      helper update itself from GitHub (checked at most once a
-     day, old copy kept as `Upload-BattleCoach.ps1.bak`, and a
+     day, old copy kept as `Upload-VanaLogs.ps1.bak`, and a
      failed update never blocks an upload); set `false` to
      update the helper by hand instead. Helpers older than
      1.12.0 can't self-update, so that first step is manual.
@@ -79,13 +81,13 @@ surgery only you can do.
      fixed.
    Keep `data/upload_config.json` private: never share it,
    post it, or commit it anywhere.
-4. In game: `//lua load battlecoach`, then
-   `//coach upload auto on` once if you want boss/arena
+4. In game: `//lua load vanalogs`, then
+   `//vana upload auto on` once if you want boss/arena
    fights (45s+) and Exemplar sessions to upload themselves.
    Fresh installs default auto-upload **off** (and the AoE
    ring off); the panel, live alerts and post-fight report
-   default on. `//coach upload` forces any single fight up,
-   `//coach upload status` shows the last result. If
+   default on. `//vana upload` forces any single fight up,
+   `//vana upload status` shows the last result. If
    auto-upload is on but the config is missing/placeholder,
    the addon tells you in game instead of silently queueing.
 5. After a fight, check Rankings on the site (Refresh, then
@@ -95,7 +97,7 @@ surgery only you can do.
 
 How it works: the addon queues the fight in
 `data/upload_queue/` and launches a hidden helper
-(`Upload-BattleCoach.ps1` via `start_upload.vbs`), which sends
+(`Upload-VanaLogs.ps1` via `start_upload.vbs`), which sends
 it to VanaLogs's own receiver (the `url` in your config);
 the receiver checks your player key (from the `keys` map, for
 the character who recorded the fight) server-side before
@@ -103,17 +105,17 @@ storing anything. The key is never printed
 and never goes on the website or in the fight file. Fights
 that fail to send stay queued and retry on the next upload.
 Uploaded fights move to `data/upload_queue/_sent/` and are
-auto-pruned after 5 days (`//coach upload prune [days|off]`);
+auto-pruned after 5 days (`//vana upload prune [days|off]`);
 queued fights are never pruned. Receiver limits: 30 accepted
 uploads per player per day, and retention keeps the newest
 200 fights total (max 50 per player).
 
 Difficulty (HTMB/Ambuscade) is auto-detected on entry from the
 game's "Current difficulty level: ..." chat line / entry packet
-and announced in chat. Manual override: `//coach diff
-ve|e|n|d|vd` sticks until `//coach diff off` and retags the
+and announced in chat. Manual override: `//vana diff
+ve|e|n|d|vd` sticks until `//vana diff off` and retags the
 current/last fight. Untagged fights prompt once
-(`//coach diff prompt off` silences; Ambuscade entry wording is
+(`//vana diff prompt off` silences; Ambuscade entry wording is
 unconfirmed, so the prompt is the fallback there).
 
 Privacy, in short: signup collects your character, server and
@@ -129,10 +131,10 @@ Darthjohnboy; Darthjohnboy and Stoutheart can delete any log,
 and requests are handled within 7 days.
 
 Fight doesn't show up? Was it boss/arena, 45s+, auto-upload
-on? Force it with `//coach upload`. Check the config is at
-`addons/battlecoach/data/upload_config.json` with the real key
+on? Force it with `//vana upload`. Check the config is at
+`addons/vanalogs/data/upload_config.json` with the real key
 and exact character name, and that the addon isn't nested in
-a double `battlecoach/battlecoach/` folder. Still stuck, tell
+a double `vanalogs/vanalogs/` folder. Still stuck, tell
 Darthjohnboy your character, the target and roughly when it ended —
 never send anyone your key.
 
@@ -174,7 +176,7 @@ repo (default `darthjohnboy/battlecoach-logs`) or `docs/` here.
 7. Only then push addon v1.12.6 (auto-update) — before that,
    XIchecklist-config users would stop uploading (fights queue
    and retry, nothing lost).
-8. Test: site Recent loads, `//coach upload` lands, delete with
+8. Test: site Recent loads, `//vana upload` lands, delete with
    delete key works, upload key must NOT delete. Signup: submit
    a test request (retrieval code shown once, duplicate
    character rejected), approve it in the admin section with

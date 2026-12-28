@@ -1,0 +1,6 @@
+# Per-user addon data: settings, upload keys, queued fights.
+# Never commit - upload_config.json holds private upload keys.
+vanalogs/data/
+battlecoach/data/
+*.upd-tmp
+*.bak

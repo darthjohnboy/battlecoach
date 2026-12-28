@@ -1,0 +1,9 @@
+{
+  "player": "YourCharacterName",
+  "keys": {
+    "YourCharacterName": "PASTE-YOUR-KEY-HERE",
+    "YourAltName": "PASTE-ALT-KEY-HERE"
+  },
+  "url": "https://script.google.com/macros/s/RECEIVER-NOT-SET/exec",
+  "helper_auto_update": true
+}

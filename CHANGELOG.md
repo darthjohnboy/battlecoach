@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.13.1
+
+- **Addon folder renamed: `battlecoach/` is now `vanalogs/`**
+  (`vanalogs.lua`, `Upload-VanaLogs.ps1`, `//lua load vanalogs`).
+  Nobody had downloaded the old folder yet, so no legacy path
+  is kept. Coming from an existing `battlecoach` install?
+  Drop `vanalogs` beside it and load it - on first load, if
+  `vanalogs/data/` has no settings or `upload_config.json`
+  yet, your `settings*.xml`, `upload_config.json` and queued
+  fights (`upload_queue/`, incl. `_sent/`) are copied over
+  from `../battlecoach/data/`. Copy only, nothing overwritten,
+  old folder left untouched to delete by hand.
+- `//vana` is now the main command (help/chat/docs say
+  `//vana`); `//coach`, `//blog` and `//battlecoach` remain
+  as aliases. Auto-update manifest and the helper's
+  self-update now point at the `vanalogs/` paths (both GitHub
+  repo names still tried).
+
 ## 1.13.0
 
 - **Renamed: BattleCoach is now VanaLogs** - "Battle logs and

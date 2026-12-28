@@ -2,13 +2,16 @@
 
 Battle logs and coaching for Final Fantasy XI
 
-Formerly BattleCoach (renamed in v1.13.0). The addon folder,
-file names and config keep the legacy `battlecoach` name
-(`Windower/addons/battlecoach/`, `//lua load battlecoach`,
-`data/upload_config.json`) so existing installs, settings
-and keys carry over untouched - only the display name
-changed. `//coach` and `//blog` still work, and `//vana`
-is a new alias for the same commands.
+Formerly BattleCoach (renamed in v1.13.0; addon folder
+renamed in v1.13.1). The addon folder is
+`Windower/addons/vanalogs/` (`//lua load vanalogs`).
+Coming from the old `battlecoach` folder? Just drop
+`vanalogs` beside it and load it - on first load your
+settings, `data/upload_config.json` and queued fights are
+copied over from `../battlecoach/data/` automatically
+(nothing is overwritten; delete the old folder once it
+looks right). `//vana` is the main command; `//coach`,
+`//blog` and `//battlecoach` still work as aliases.
 
 Your fight, logged. Your mistakes, itemized.
 
@@ -39,15 +42,15 @@ starts.
 2. **Download** VanaLogs from GitHub:
    <https://github.com/darthjohnboy/battlecoach>
    (Code -> Download ZIP, or the beta zip Darthjohnboy hands you).
-3. **Install:** put the `battlecoach` folder in
+3. **Install:** put the `vanalogs` folder in
    `Windower/addons/`, so the Lua files sit directly in
-   `Windower/addons/battlecoach/` — not nested in a second
-   `battlecoach/battlecoach/` folder. After this first install
+   `Windower/addons/vanalogs/` — not nested in a second
+   `vanalogs/vanalogs/` folder. After this first install
    the addon auto-updates itself from GitHub, and the upload
    helper updates itself too (see Auto-update below; your
    settings, config and fight data are never touched).
 4. **Config:** save the config download from key reveal as
-   `data/upload_config.json` in the `battlecoach` folder, or
+   `data/upload_config.json` in the `vanalogs` folder, or
    copy `upload_config.example.json` there to that path and
    edit it: set `player` to your exact
    character name, put your upload key in the `keys` map
@@ -65,11 +68,11 @@ starts.
    there if you don't want the upload helper updating itself.
    Without a key/config the addon still works locally; it
    just can't upload.
-5. **Load it in game:** `//lua load battlecoach`
+5. **Load it in game:** `//lua load vanalogs`
    Then turn auto-upload on once with
-   `//coach upload auto on` if you want boss/arena fights
+   `//vana upload auto on` if you want boss/arena fights
    (45s+) and Exemplar sessions to upload themselves;
-   `//coach upload` forces any single fight up.
+   `//vana upload` forces any single fight up.
 6. **Check the site** after a fight: open Rankings, hit
    Refresh, search your character or the target.
 
@@ -78,8 +81,8 @@ report start **on**; the AoE ring and auto-upload start
 **off** (the ring is approximate, and uploading needs your
 key configured first). Existing installs keep whatever
 settings they already had — defaults only apply to a fresh
-config. Toggle any of it in game (`//coach aoe`,
-`//coach upload auto on|off`, `//coach live on|off`) and the
+config. Toggle any of it in game (`//vana aoe`,
+`//vana upload auto on|off`, `//vana live on|off`) and the
 choice is saved.
 
 ## What it tracks
@@ -99,7 +102,7 @@ choice is saved.
 - Skillchain damage separate from personal DPS: party Skillchain total + SC closed per player (amount x count) + skillchain timeline events. Personal dealt/DPS never includes skillchains - unlike parsers that fold SC into the closer, closing a big chain doesn't inflate your DPS, and the party total still reconciles (personal + SC)
 - WS efficiency: personal WS damage per 1000 TP, held-TP count, intervals (skillchain damage shown separately, never added in)
 - Death recap: last 15 seconds of damage/heals/debuffs before a death
-- Parse stats per player: melee/ranged accuracy + crit, multi-attack rounds by hand, WS/JA/spell/magic-burst per ability (uses, avg, max, misses), enfeeble land/resist, additional-effect + spike/counter damage, and defense (evade/parry/block/intimidate/absorb/Retaliation) - Parse tab on the site + local graph, toggle with `//coach feature parse on|off`
+- Parse stats per player: melee/ranged accuracy + crit, multi-attack rounds by hand, WS/JA/spell/magic-burst per ability (uses, avg, max, misses), enfeeble land/resist, additional-effect + spike/counter damage, and defense (evade/parry/block/intimidate/absorb/Retaliation) - Parse tab on the site + local graph, toggle with `//vana feature parse on|off`
 
 ## Live coaching
 
@@ -115,7 +118,7 @@ each with its own cooldown so it coaches instead of spamming:
 - Debuff lands on you -> Erase/-na call
 - Sat at 3000 TP for 5s -> WS now
 
-Toggle with `//coach live on` / `off` or the [Live] footer button.
+Toggle with `//vana live on` / `off` or the [Live] footer button.
 
 ## AoE tracker (prototype)
 
@@ -129,11 +132,11 @@ Honest caveat: Windower does not expose the camera, so the ring is
 an approximate projection assuming the camera is behind you looking
 the way you face when the move readies. The ring is anchored to
 the spot where the move readied, so it stays put when you move.
-Face your target, calibrate once with `//coach aoe demo`, then
-`//coach aoe cal fov|pitch|cam|rot <value>` until it hugs the
+Face your target, calibrate once with `//vana aoe demo`, then
+`//vana aoe cal fov|pitch|cam|rot <value>` until it hugs the
 ground. The SAFE/DANGER distance readout is exact regardless.
 
-Toggle with `//coach aoe` or the [AoE] footer button.
+Toggle with `//vana aoe` or the [AoE] footer button.
 
 ## The report
 
@@ -159,44 +162,44 @@ rate gets the same verdict at any length. Deaths and
 biggest-hit-%-of-HP stay absolute.
 
 The full report and timeline are also saved to
-`addons/battlecoach/data/last_fight_<character>.txt`.
+`addons/vanalogs/data/last_fight_<character>.txt`.
 
 ## Commands
 
-`//vana` and `//blog` work everywhere `//coach` does below.
+`//vana` and `//blog` work everywhere `//vana` does below.
 
 | Command | What it does |
 | --- | --- |
-| `//coach` | Toggle the panel |
-| `//coach on` / `off` | Show / hide the panel |
-| `//coach report` | Print the current/last fight report |
-| `//coach log [n]` | Print the last n timeline events |
-| `//coach start` / `stop` | Force fight start / end + report |
-| `//coach auto on` / `off` | Auto-report at fight end |
-| `//coach live on` / `off` | Live mid-fight alerts |
-| `//coach aoe` | Toggle AoE ring tracker |
-| `//coach aoe demo` / `ring N` / `cone N` | Test ring/cone on target |
-| `//coach aoe cal fov\|pitch\|cam\|rot <v>` | Calibrate ring projection |
-| `//coach phase <label>` | Drop a phase marker (Aminon %) |
-| `//coach graph` / `graph open` | Export FFLogs-style party DPS HTML (open tries browser) |
-| `//coach upload` | Upload last fight to the VanaLogs site now |
-| `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
-| `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
-| `//coach diff <ve\|e\|n\|d\|vd\|off>` | HTMB/Ambuscade difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
-| `//coach upload status` | Last upload result + prune state |
-| `//coach upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
-| `//coach ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
-| `//coach update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
-| `//coach skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//coach skin` toggles |
-| `//coach feature <name> on` / `off` / `list` | Feature toggles (all default on, saved): `bosshp`, `mechanics`, `bestkill`, `partyuptime`, `wseff`, `deathrecap`, `parse` |
-| `//coach font <8-20>` | Panel font size (saved, panel resizes; bare shows current) |
-| `//coach reset` | Clear the current fight |
-| `//coach help` | Command list |
+| `//vana` | Toggle the panel |
+| `//vana on` / `off` | Show / hide the panel |
+| `//vana report` | Print the current/last fight report |
+| `//vana log [n]` | Print the last n timeline events |
+| `//vana start` / `stop` | Force fight start / end + report |
+| `//vana auto on` / `off` | Auto-report at fight end |
+| `//vana live on` / `off` | Live mid-fight alerts |
+| `//vana aoe` | Toggle AoE ring tracker |
+| `//vana aoe demo` / `ring N` / `cone N` | Test ring/cone on target |
+| `//vana aoe cal fov\|pitch\|cam\|rot <v>` | Calibrate ring projection |
+| `//vana phase <label>` | Drop a phase marker (Aminon %) |
+| `//vana graph` / `graph open` | Export FFLogs-style party DPS HTML (open tries browser) |
+| `//vana upload` | Upload last fight to the VanaLogs site now |
+| `//vana upload auto on` / `off` | Auto-upload important boss/arena fights only |
+| `//vana category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
+| `//vana diff <ve\|e\|n\|d\|vd\|off>` | HTMB/Ambuscade difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
+| `//vana upload status` | Last upload result + prune state |
+| `//vana upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
+| `//vana ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
+| `//vana update` / `update auto on` / `off` | Check GitHub for a newer version now / daily auto-check on load |
+| `//vana skin xi` / `plain` | Panel skin: FFXI window look (default) or original; bare `//vana skin` toggles |
+| `//vana feature <name> on` / `off` / `list` | Feature toggles (all default on, saved): `bosshp`, `mechanics`, `bestkill`, `partyuptime`, `wseff`, `deathrecap`, `parse` |
+| `//vana font <8-20>` | Panel font size (saved, panel resizes; bare shows current) |
+| `//vana reset` | Clear the current fight |
+| `//vana help` | Command list |
 
 ## Party graph (FFLogs-style)
 
 Every fight also tracks you, party, trusts and pets per second.
-When a fight ends, `addons/battlecoach/data/graph_<character>.html` is written:
+When a fight ends, `addons/vanalogs/data/graph_<character>.html` is written:
 dark report page with a DPS-over-time graph (Total + one line per
 member, click legend names to toggle, boss HP% dashed overlay),
 and tabs for Damage Done, Damage Taken, Healing, Deaths (with
@@ -207,15 +210,15 @@ personal DPS (skillchains excluded) plus a Skillchain row with
 the party total and an SC closed column per player; share % is
 over personal + skillchain, and the Total row reconciles both.
 
-`//coach graph` re-exports the current/last fight and prints the
-path; `//coach graph open` also tries to open it in your browser.
+`//vana graph` re-exports the current/last fight and prints the
+path; `//vana graph open` also tries to open it in your browser.
 The [Graph] footer button exports too. Chart/timeline data lives once in
 `data/fight_<character>.json` beside the HTML (the page loads it; keep the
 two files together - if your browser blocks reading it from file://, the
 page offers a picker). The same JSON shape feeds the site upload.
 
-Aminon / kill-speed analysis: `//coach phase <label>` drops a
-phase marker mid-fight (e.g. `//coach phase Aminon 75%`). The
+Aminon / kill-speed analysis: `//vana phase <label>` drops a
+phase marker mid-fight (e.g. `//vana phase Aminon 75%`). The
 graph and site charts show phase lines + per-phase DPS, a
 Timeline tab (mechanics, WS, dispels, silences, stuns, damage
 spikes 800+, deaths), idle gaps per player (5s+ dealing no
@@ -236,10 +239,10 @@ Drag the panel anywhere else to move it; position is saved.
 The panel updates in near-real time (checked ~10x/sec, redrawn
 only when something on it actually changed).
 
-Skin: `//coach skin xi` (default) gives the panel the native FFXI
+Skin: `//vana skin xi` (default) gives the panel the native FFXI
 window look - dark navy, pale blue-white frame, serif font, navy
 gradient background (`skins/backgrounds/ffxi.png`, same as the
-melodiel/stats ffxi skin). `//coach skin plain` is the original
+melodiel/stats ffxi skin). `//vana skin plain` is the original
 Segoe UI look. The choice is saved. If the background PNG is
 missing (auto-update only pulls Lua), the panel falls back to
 solid navy with the frame - no warnings, nothing breaks.
@@ -249,7 +252,7 @@ solid navy with the frame - no warnings, nothing breaks.
 Each analysis feature can be turned off on its own
 (all default on, choices saved):
 
-`//coach feature list`, then e.g. `//coach feature bosshp off`.
+`//vana feature list`, then e.g. `//vana feature bosshp off`.
 
 - `bosshp` - boss HP% timeline (panel line + graph overlay)
 - `mechanics` - mechanic timeline events
@@ -259,64 +262,64 @@ Each analysis feature can be turned off on its own
 - `deathrecap` - last-15s death recap
 - `parse` - Parse stats per player (accuracy/crit, multi-attack,
   per-ability WS/JA/spell, enfeeble land/resist, defense);
-  `//coach feature parse off` stops collecting them, and the
+  `//vana feature parse off` stops collecting them, and the
   Parse tab then shows as off for that fight
 
 Jobs: every fight/EP session records job/subjob/level for you
 and your same-zone party members, so the charts list shows each
 character's job and can filter/sort/group by job.
 
-Panel size: `//coach font 14` (8-20, saved; panel resizes).
+Panel size: `//vana font 14` (8-20, saved; panel resizes).
 
 ## Install
 
 See **Get started (closed beta)** at the top: download from
 <https://github.com/darthjohnboy/battlecoach>, copy the
-`battlecoach` folder into `Windower/addons/` (files directly
-in `Windower/addons/battlecoach/`, no nested folder), set up
+`vanalogs` folder into `Windower/addons/` (files directly
+in `Windower/addons/vanalogs/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
-then `//lua load battlecoach`.
+then `//lua load vanalogs`.
 
-Version 1.13.0. Author: Bruno.
+Version 1.13.1. Author: Bruno.
 
 ## Auto-upload to the VanaLogs site
 
-With auto-upload turned on (`//coach upload auto on`; it is
+With auto-upload turned on (`//vana upload auto on`; it is
 off on a fresh install until your key is configured), important
 fights upload themselves to the VanaLogs site charts
 page when they end, so Aminon kills are just there to graph and
 compare - no file hunting. Auto-upload needs the fight to last
 at least 45 seconds; shorter fights stay local unless you force
-them with `//coach upload`. Auto-upload covers named bosses
+them with `//vana upload`. Auto-upload covers named bosses
 (Sortie, Odyssey, Dynamis Divergence, Geas Fete, Limbus)
 and arena content (Omen, High Tier BF, Ambuscade, Master Trials); EP/trash chains stay
 local. Categories auto-detect from boss name + zone, or tag one
-yourself with `//coach category sortie` (clear with
-`//coach category auto`; tagged fights auto-upload).
+yourself with `//vana category sortie` (clear with
+`//vana category auto`; tagged fights auto-upload).
 HTMB/Ambuscade difficulty is auto-detected on entry: the game
 prints "Current difficulty level: Very difficult." in chat (and
 sends it in the entry packet), and the addon tags the fight and
-announces it. Manual override still works - `//coach diff d`
-(ve/e/n/d/vd) sticks across runs until `//coach diff off`,
+announces it. Manual override still works - `//vana diff d`
+(ve/e/n/d/vd) sticks across runs until `//vana diff off`,
 shows on the panel and report, and the charts/beta site show a
 [D] badge with a difficulty filter (best-kill compare matches
 difficulty too). If a fight starts untagged (Ambuscade entry
 wording is unconfirmed), the addon prompts once per fight -
-`//coach diff prompt off` silences it, and
-`//coach diff clearzone on` clears the sticky tag when you zone
+`//vana diff prompt off` silences it, and
+`//vana diff clearzone on` clears the sticky tag when you zone
 out of the arena. Tagging right after a kill also retags that
-fight, so `//coach diff vd` then `//coach upload` fixes a log
+fight, so `//vana diff vd` then `//vana upload` fixes a log
 that went up untagged.
-`//coach upload` forces any last fight up regardless,
-`//coach upload auto off` stops auto-upload, and
-`//coach upload status` shows the last result. On the charts
+`//vana upload` forces any last fight up regardless,
+`//vana upload auto off` stops auto-upload, and
+`//vana upload status` shows the last result. On the charts
 page, category tabs filter the list (Other/Exemplar hidden by default),
 with search, player filter, sort (newest / fastest kill / DPS /
 target) and grouping by target, date or category.
 
 How it works: the addon queues the fight in
 `data/upload_queue/` and launches a hidden helper
-(`Upload-BattleCoach.ps1`), which sends it to VanaLogs's
+(`Upload-VanaLogs.ps1`), which sends it to VanaLogs's
 own receiver (the `url` in your config). Your private player
 key is read on your PC from VanaLogs's own
 `data/upload_config.json` - per character from the `keys`
@@ -328,8 +331,8 @@ to send stay queued and retry on the next upload. Uploaded
 fights move to `data/upload_queue/_sent/` and are auto-pruned
 after 5 days (on load and on each upload) so the folder does
 not grow forever - queued fights are never pruned.
-`//coach upload prune 10` changes the window,
-`//coach upload prune off` keeps them.
+`//vana upload prune 10` changes the window,
+`//vana upload prune off` keeps them.
 
 ## Auto-update
 
@@ -338,15 +341,15 @@ VanaLogs updates itself from GitHub
 `darthjohnboy/vanalogs` after the repo rename - both names are
 checked and the newest version wins): a daily check runs about
 15 seconds
-after load, and `//coach update` checks right away
-(`//coach update auto off` stops the daily check). Your
+after load, and `//vana update` checks right away
+(`//vana update auto off` stops the daily check). Your
 settings, upload config/key and fight data are never touched.
 When a newer version lands, the addon reloads itself.
 
-The upload helper (`Upload-BattleCoach.ps1`) updates itself
+The upload helper (`Upload-VanaLogs.ps1`) updates itself
 separately: at most once a day, before uploading, it checks
 GitHub for a newer helper, verifies the download, keeps the old
-one as `Upload-BattleCoach.ps1.bak`, and restarts itself once
+one as `Upload-VanaLogs.ps1.bak`, and restarts itself once
 with the new version. If anything about the update fails -
 offline, bad download, anything - it just uploads with the
 current helper instead; an update problem never blocks an
@@ -366,7 +369,7 @@ who uploaded it. Trusts and pets show up too. If you group with
 someone who has auto-upload on, assume the fight will be posted.
 
 Don't want a fight posted? Ask the uploader not to upload it
-(`//coach upload auto off` stops their auto-uploads), or don't
+(`//vana upload auto off` stops their auto-uploads), or don't
 group for content you know gets uploaded. Honestly, there is no
 in-game switch that hides you from someone else's log - the
 addon records the whole party, and only the uploader controls
