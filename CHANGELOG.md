@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.2
+
+- Weaponskill + skillchain events in the fight timeline
+  (time, player, WS, damage, TP where observable; SC name,
+  damage, closer), distinct rows on the site. Timeline tail
+  capped at 300 events so long EP sessions stay lean.
+
 ## 1.13.1
 
 - **Addon folder renamed: `battlecoach/` is now `vanalogs/`**

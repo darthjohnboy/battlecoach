@@ -1,4 +1,4 @@
--- VanaLogs graph module v1.13.1
+-- VanaLogs graph module v1.13.2
 -- FFLogs-style party DPS report, no CDN. Tables render in Lua;
 -- chart/timeline data loads ONCE from fight_<character>.json
 -- beside the HTML (v1.12.4: buckets used to be stored 3x - in
@@ -679,7 +679,9 @@ function renderTimeline(){
   h+='<tr><td>'+p.name+'</td><td>'+(g.length?g.join(', '):'none')+'</td></tr>';});
  h+='</table><h3>Mechanic timeline (WS / skillchains / mechanics / dispels / spikes / deaths)</h3><table><tr><th>At</th><th>Kind</th><th>Who</th><th>Detail</th><th>Amount</th></tr>';
  (FIGHT.events||[]).forEach(function(ev){
-  h+='<tr><td>'+fmtT(ev.at)+'</td><td>'+ev.kind+'</td><td>'+ev.who+'</td><td>'+ev.detail+'</td><td>'+(ev.amt||'')+'</td></tr>';});
+  var cls=ev.kind=='ws'?' style="color:#7ec8f7"':ev.kind=='skillchain'?' style="color:#ffd27e"':'';
+  var det=ev.detail+(ev.kind=='ws'&&ev.tp?' (TP '+ev.tp+')':'');
+  h+='<tr'+cls+'><td>'+fmtT(ev.at)+'</td><td>'+ev.kind+'</td><td>'+ev.who+'</td><td>'+det+'</td><td>'+(ev.amt||'')+'</td></tr>';});
  if(!(FIGHT.events||[]).length)h+='<tr><td colspan="5">No timeline events recorded.</td></tr>';
  h+='</table>';
  document.getElementById('tab-timeline').innerHTML=h;
@@ -866,9 +868,9 @@ function graph.json(f)
     local events = {}
     for _, ev in ipairs(f.graph_events or {}) do
         events[#events + 1] = string.format(
-            '{"at":%s,"kind":%s,"who":%s,"detail":%s,"amt":%s}',
+            '{"at":%s,"kind":%s,"who":%s,"detail":%s,"amt":%s,"tp":%s}',
             num(ev.at), jesc(ev.kind), jesc(ev.who),
-            jesc(ev.detail), num(ev.amt))
+            jesc(ev.detail), num(ev.amt), num(ev.tp))
     end
     local session = 'null'
     if f.session then

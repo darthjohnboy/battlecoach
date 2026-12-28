@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.1 (formerly BattleCoach)
+VanaLogs v1.13.2 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -37,7 +37,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.1'
+_addon.version = '1.13.2'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -1310,7 +1310,7 @@ end
 _addon._trim_memory = function(aggressive)
     local now = os.time()
     trim_tail(F.events, 300)
-    trim_tail(F.graph_events, 400)
+    trim_tail(F.graph_events, 300)
     trim_tail(F.boss_hp, 1000)
     trim_tail(F.ws, 500)
     trim_tail(F.ws_all, 1000)
@@ -1337,7 +1337,7 @@ _addon._trim_memory = function(aggressive)
         end
     end
     if EP then
-        trim_tail(EP.graph_events, 400)
+        trim_tail(EP.graph_events, 300)
         trim_tail(EP.ws, 500)
         trim_tail(EP.ws_all, 1000)
         trim_tail(EP.deaths, 100)
@@ -1789,7 +1789,7 @@ local function ep_count_kill(id, name, cause)
     name = name or (tracked and tracked.name) or mob_name(id)
     EP.kills = EP.kills + 1
     EP.kill_names[name] = (EP.kill_names[name] or 0) + 1
-    if #EP.graph_events < 800 then
+    if #EP.graph_events < 300 then
         EP.graph_events[#EP.graph_events + 1] = {
             at = math.max(0, now - EP.start), kind = 'kill',
             who = name, detail = cause or 'HP 0', amt = 0}
@@ -1839,16 +1839,17 @@ local function ep_poll(force)
     end
 end
 
-local function graph_event(kind, who, detail, amt)
+local function graph_event(kind, who, detail, amt, tp)
     if kind == 'mechanic' and not feature_on('mechanics') then
         return
     end
     if not F.active then return end
     local ev = {
         at = math.max(0, os.time() - F.start), kind = kind,
-        who = who or '', detail = detail or '', amt = amt or 0}
+        who = who or '', detail = detail or '', amt = amt or 0,
+        tp = tp or 0}
     F.graph_events[#F.graph_events + 1] = ev
-    trim_tail(F.graph_events, 400)
+    trim_tail(F.graph_events, 300)
     return ev
 end
 
@@ -1877,7 +1878,7 @@ local function note_sc(id, amt, detail)
             at = math.max(0, os.time() - EP.start),
             kind = 'skillchain', who = mob_name(id),
             detail = detail or '', amt = amt}
-        trim_tail(EP.graph_events, 400)
+        trim_tail(EP.graph_events, 300)
     end
     graph_event('skillchain', mob_name(id), detail or '', amt)
 end
@@ -3693,6 +3694,14 @@ party_cache.on_action = function(act)
                             EP.ws_all_count =
                                 (EP.ws_all_count or 0) + 1
                             trim_tail(EP.ws_all, 1000)
+                            EP.graph_events =
+                                EP.graph_events or {}
+                            EP.graph_events[
+                                #EP.graph_events + 1] = {
+                                at = ep_at, kind = 'ws',
+                                who = who, detail = name,
+                                amt = dmg, tp = 0}
+                            trim_tail(EP.graph_events, 300)
                         end
                     end
                 end
@@ -3850,6 +3859,8 @@ party_cache.on_action = function(act)
                         end
                     end
                     if ws_all_row then ws_all_row.tp = tp end
+                    if ws_event_row then
+                        ws_event_row.tp = tp end
                     if ep_ws_all_row then
                         ep_ws_all_row.tp = tp end
                     log_event(string.format(

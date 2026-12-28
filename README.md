@@ -280,7 +280,7 @@ in `Windower/addons/vanalogs/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load vanalogs`.
 
-Version 1.13.1. Author: Bruno.
+Version 1.13.2. Author: Bruno.
 
 ## Auto-upload to the VanaLogs site
 
