@@ -32,13 +32,22 @@ shake out bugs. Site:
 4. **Config:** copy `upload_config.example.json` (in the
    `battlecoach` folder) to `data/upload_config.json` inside
    that same folder, then edit it: set `player` to your exact
-   character name, `key` to the upload key John issued you,
-   and `url` to the receiver URL John gives you with the key
-   (the Join Beta tab's config-template download has it
-   pre-filled). Keep that file private — never commit or
+   character name, put your upload key in the `keys` map
+   under your character name (`"keys": {"YourName": "..."}` —
+   add one entry per alt that uploads from this PC), and set
+   `url` to the BattleCoach receiver URL John gives you with
+   the key (the Join Beta tab's config-template download has
+   it pre-filled). The old single `player` + `key` pair still
+   works for a one-character setup. BattleCoach reads only
+   its own config file — if yours still has an
+   `xichecklist_config` line from before v1.12.6, move the
+   key(s) into `keys`, set `url` to the new receiver URL John
+   gives you, and remove that line (the addon tells you this
+   in game too). Keep that file private — never commit or
    share it. Optional: set `helper_auto_update` to `false`
-   there if you don't want the upload helper updating itself. Without a key/config the addon still works
-   locally; it just can't upload.
+   there if you don't want the upload helper updating itself.
+   Without a key/config the addon still works locally; it
+   just can't upload.
 5. **Load it in game:** `//lua load battlecoach`
    Then turn auto-upload on once with
    `//coach upload auto on` if you want boss/arena fights
@@ -143,7 +152,7 @@ The full report and timeline are also saved to
 | `//coach aoe cal fov\|pitch\|cam\|rot <v>` | Calibrate ring projection |
 | `//coach phase <label>` | Drop a phase marker (Aminon %) |
 | `//coach graph` / `graph open` | Export FFLogs-style party DPS HTML (open tries browser) |
-| `//coach upload` | Upload last fight to checklist charts now |
+| `//coach upload` | Upload last fight to the BattleCoach site now |
 | `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
 | `//coach diff <ve\|e\|n\|d\|vd\|off>` | HTMB/Ambuscade difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
@@ -173,7 +182,7 @@ path; `//coach graph open` also tries to open it in your browser.
 The [Graph] footer button exports too. Chart/timeline data lives once in
 `data/fight_<character>.json` beside the HTML (the page loads it; keep the
 two files together - if your browser blocks reading it from file://, the
-page offers a picker). The same JSON shape feeds the compare-site upload.
+page offers a picker). The same JSON shape feeds the site upload.
 
 Aminon / kill-speed analysis: `//coach phase <label>` drops a
 phase marker mid-fight (e.g. `//coach phase Aminon 75%`). The
@@ -238,13 +247,13 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.1. Author: Bruno.
+Version 1.12.6. Author: Bruno.
 
-## Auto-upload to checklist charts
+## Auto-upload to the BattleCoach site
 
 With auto-upload turned on (`//coach upload auto on`; it is
 off on a fresh install until your key is configured), important
-fights upload themselves to the checklist compare charts
+fights upload themselves to the BattleCoach site charts
 page when they end, so Aminon kills are just there to graph and
 compare - no file hunting. Auto-upload needs the fight to last
 at least 45 seconds; shorter fights stay local unless you force
@@ -277,12 +286,14 @@ target) and grouping by target, date or category.
 
 How it works: the addon queues the fight in
 `data/upload_queue/` and launches a hidden helper
-(`Upload-BattleCoach.ps1`, same pattern as XIchecklist autosync),
-which sends it to the checklist receiver. Your private player key
-is read on your PC from `data/upload_config.json` - or from your
-XIchecklist config if that file points at it - and checked by the
-receiver before anything is stored. The key is never printed and
-never goes on the website or in the fight file. Fights that fail
+(`Upload-BattleCoach.ps1`), which sends it to BattleCoach's
+own receiver (the `url` in your config). Your private player
+key is read on your PC from BattleCoach's own
+`data/upload_config.json` - per character from the `keys`
+map, so multibox alts each upload under their own name/key -
+and checked by the receiver before anything is stored.
+Nothing is read from any XIchecklist config. The key is
+never printed and never goes on the website or in the fight file. Fights that fail
 to send stay queued and retry on the next upload. Uploaded
 fights move to `data/upload_queue/_sent/` and are auto-pruned
 after 5 days (on load and on each upload) so the folder does

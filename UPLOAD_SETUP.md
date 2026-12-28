@@ -6,12 +6,29 @@ surgery only you can do.
 
 ## Part A — beta users (install + your key)
 
-1. Ask John (Darthjohnboy) for an upload key: character name +
-   server, in game / Discord / FFXIAH. Keys are issued manually
-   during the closed beta; viewing the site is public and
-   needs no key. Your upload key only authorizes uploads as
-   your character — it cannot delete logs (deleting needs a
-   separate admin delete key). Never share it.
+1. Sign up on the BattleCoach site's signup page
+   (`signup.html`): character name, server (Quetzalcoatl is
+   pre-filled — change it if you're elsewhere), an optional
+   contact, and agreement that uploaded logs are public and
+   show the whole party. Submitting creates a **pending**
+   request — there is no instant key. John reviews each
+   request and can reject it; a character that already has a
+   key or a pending request is rejected as a duplicate.
+   Pending requests expire after 30 days. Viewing the site is
+   public and needs no key either way.
+   - **Save your retrieval code.** On submit you're shown a
+     one-time retrieval code, once only. Keep it private —
+     it's how you claim your key.
+   - **Reveal your key.** Once John approves you, return to
+     the signup page and enter your character name + retrieval
+     code. That reveals your upload key, shown once, with a
+     config download (step 3) — save both right away. An
+     approved key that isn't revealed within 14 days expires.
+   - Your upload key only authorizes uploads as your
+     character — it cannot delete logs (deleting needs a
+     separate admin delete key). Never share it or your
+     retrieval code. Stuck, rejected, or expired? Ask John
+     (Darthjohnboy) in game / Discord / FFXIAH.
 2. Download BattleCoach from
    <https://github.com/darthjohnboy/battlecoach> and put the
    `battlecoach` folder in `Windower/addons/`, files directly
@@ -19,25 +36,42 @@ surgery only you can do.
    `battlecoach/` folder. After this first install it
    auto-updates from GitHub, and the upload helper updates
    itself too (settings/config/data are never touched).
-3. Copy `upload_config.example.json` (in the `battlecoach`
-   folder) to `data/upload_config.json` in that same folder
-   and edit it:
-   - `player` — your exact character name
-   - `key` — the upload key John issued you (replace
-     `PASTE-YOUR-KEY-HERE`)
-   - `url` — the receiver URL John gives you with the key
-     (the site's Join Beta tab,
-     <https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>,
-     has a config-template download with it pre-filled)
+3. Save the config you downloaded when you revealed your key
+   as `data/upload_config.json` in the `battlecoach` folder —
+   it already has your character, key and receiver URL filled
+   in. (No download? Copy `upload_config.example.json` in that
+   folder to `data/upload_config.json` and edit it by hand.)
+   This is BattleCoach's own config — nothing is
+   read from any XIchecklist config:
+   - `player` — your exact (main) character name
+   - `keys` — your upload key(s), one entry per character
+     that uploads from this PC:
+     `"keys": {"YourName": "PASTE-YOUR-KEY-HERE"}` with the
+     real key you revealed after signup in place of the
+     placeholder (the downloaded config already has it);
+     add a `"YourAlt": "..."` entry for each alt/multibox
+     character (each fight uploads under the character who
+     recorded it, with that character's key). The old single
+     `player` + `key` pair still works for one character.
+   - `url` — the BattleCoach receiver URL (pre-filled in the
+     config downloaded at key reveal and in the site's Join
+     Beta config template,
+     <https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>)
    - `helper_auto_update` — leave `true` to let the upload
      helper update itself from GitHub (checked at most once a
      day, old copy kept as `Upload-BattleCoach.ps1.bak`, and a
      failed update never blocks an upload); set `false` to
      update the helper by hand instead. Helpers older than
      1.12.0 can't self-update, so that first step is manual.
-   - `xichecklist_config` — leave `""` unless John tells you
-     otherwise (it lets the helper read the key from an
-     XIchecklist config instead)
+   - Already set up before v1.12.6 with an
+     `xichecklist_config` line? That field is no longer read:
+     move your key(s) into `keys` as above, set `url` to the
+     new BattleCoach receiver URL (signup config download or
+     from John), and remove
+     the `xichecklist_config` line. The addon shows these
+     exact steps in game once per load until it's done, and
+     queued fights are kept and retry once the config is
+     fixed.
    Keep `data/upload_config.json` private: never share it,
    post it, or commit it anywhere.
 4. In game: `//lua load battlecoach`, then
@@ -57,8 +91,10 @@ surgery only you can do.
 How it works: the addon queues the fight in
 `data/upload_queue/` and launches a hidden helper
 (`Upload-BattleCoach.ps1` via `start_upload.vbs`), which sends
-it to the receiver; the receiver checks your player key
-server-side before storing anything. The key is never printed
+it to BattleCoach's own receiver (the `url` in your config);
+the receiver checks your player key (from the `keys` map, for
+the character who recorded the fight) server-side before
+storing anything. The key is never printed
 and never goes on the website or in the fight file. Fights
 that fail to send stay queued and retry on the next upload.
 Uploaded fights move to `data/upload_queue/_sent/` and are
@@ -75,7 +111,11 @@ current/last fight. Untagged fights prompt once
 (`//coach diff prompt off` silences; Ambuscade entry wording is
 unconfirmed, so the prompt is the fallback there).
 
-Privacy, in short: uploaded fights are public and show the
+Privacy, in short: signup collects your character, server and
+an optional contact (never shown publicly) to review your
+request and issue your key; rejected/expired requests are
+deleted, and you can ask John to delete yours sooner (within
+7 days). Uploaded fights are public and show the
 whole party (names, jobs, damage/healing), not just the
 uploader. There is no switch that hides you from someone
 else's log - ask the uploader not to post it, or don't group
@@ -93,60 +133,87 @@ never send anyone your key.
 
 ---
 
-## Part B — John only: Apps Script receiver
+## Part B — John only: standalone receiver + site (decoupled)
 
-The site and uploader talk to the same Apps Script web app as
-the checklist compare page. Beta users never do any of this.
-Receiver code is `api/Code.gs` in this repo (identical copy in
-the ffxi-achievement-compare site repo).
+BattleCoach no longer shares the XIchecklist receiver, keys, or
+site. Receiver code: `standalone-receiver/Code.gs` in this repo
+(fights only — no checklist, no AskXI). Site files:
+`site/` (index/charts/signup/about + `config.js`), ready for its own
+repo (default `darthjohnboy/battlecoach-logs`) or `docs/` here.
 
-### One-time / per-release update
+### One-time cutover
 
-1. **Before redeploying v1.11.0** (skip if the `DELETE_KEY_*`
-   properties below already exist): in the Apps Script project,
-   Project Settings -> Script Properties, add
-   `DELETE_KEY_Darthjohnboy` and `DELETE_KEY_Stoutheart` with
-   **new random values that are NOT copies of the upload keys**
-   (`KEY_Darthjohnboy` / `KEY_Stoutheart` stay as they are).
-   Give Stoutheart his delete key privately. Until these exist,
-   log deletion stays disabled for that player; uploads are
-   unaffected.
-2. Go to <https://script.google.com> signed in as the account
-   that owns the "FFXI Achievement Sync" form, open that
-   project.
-3. Select all in `Code.gs`, delete, paste the new
-   `api/Code.gs` contents, save (Ctrl+S). Script Properties
-   (the `KEY_*` / `DELETE_KEY_*` entries) are untouched.
-4. Deploy -> **Manage deployments** -> edit (pencil) the
-   existing web app deployment -> Version: **New version** ->
-   Deploy. Keep "Execute as: Me" and "Who has access:
-   Anyone". Editing the existing deployment keeps the same
-   /exec URL, so the site and uploader need no changes.
-5. If Google asks to authorize **Drive** access, allow it
-   (fights are stored as files in a "BattleCoach Fights"
-   folder in your Drive).
-6. Test: open the site — Rankings should load uploaded fights,
-   and a test delete with the new delete key should work
-   (the upload key must NOT delete).
+1. script.google.com (same Google account, so the existing
+   "BattleCoach Fights" Drive folder and logs carry over) ->
+   **New project**, name it BattleCoach. Paste
+   `standalone-receiver/Code.gs` over the default code, save.
+2. Project Settings -> Script Properties: add `KEY_<Character>`
+   per existing beta player, `DELETE_KEY_Darthjohnboy` /
+   `DELETE_KEY_Stoutheart` (admin only, never copies of upload
+   keys), and `ADMIN_KEY` for signup approvals — a fresh random
+   value of its own, different from every `KEY_<Character>` and
+   `DELETE_KEY_*`, held by John only and never committed or
+   shared. **Fresh key values recommended** — the old ones were
+   shared with XIchecklist; reusing the same values also works
+   if you prefer no redistribution. Your call.
+3. Run `setupBattleCoachDrive` once, allow Drive, check the log
+   folder id matches the existing BattleCoach Fights folder.
+4. Deploy -> New deployment -> Web app, Execute as: Me, Who has
+   access: Anyone. Copy the /exec URL.
+5. Put that URL in site `config.js` (`RECEIVER_URL`, the only
+   place) and push the site repo / enable Pages.
+6. Existing beta users: give them their key + new receiver
+   URL if values changed; they set `"url"` + `"keys"` in
+   `data/upload_config.json` (Part A). New beta users sign up
+   on `signup.html` instead (below).
+7. Only then push addon v1.12.6 (auto-update) — before that,
+   XIchecklist-config users would stop uploading (fights queue
+   and retry, nothing lost).
+8. Test: site Recent loads, `//coach upload` lands, delete with
+   delete key works, upload key must NOT delete. Signup: submit
+   a test request (retrieval code shown once, duplicate
+   character rejected), approve it in the admin section with
+   `ADMIN_KEY`, reveal with character + code (key + config
+   download, shown once), and confirm a wrong `ADMIN_KEY` and
+   an unapproved reveal both fail.
+9. Old receiver/site pages stay up until cutover is confirmed;
+   then remove BattleCoach links there. Rollback = point
+   config.js + upload_config.json back at the old URL.
 
-Until a new receiver is deployed, uploads queue on the PC and
-retry; nothing is lost, and manual fight.json drop on the
-charts page still works.
+### Issuing a beta key (signup approvals)
 
-### Issuing a beta key
+Normal path is the signup page — no key changes hands by
+message:
 
-Add a Script Property `KEY_<CharacterName>` with a new random
-value, then send that player the key + receiver /exec URL
-privately. That is the whole signup — no account, no password.
-Delete keys (`DELETE_KEY_<player>`) are admin-only (John +
-Stoutheart); do not issue them to beta users.
+1. Make sure `ADMIN_KEY` is set in Script Properties (fresh
+   random value, different from every `KEY_<Character>` upload
+   key and every `DELETE_KEY_*`; John only, never committed,
+   posted, or reused as an upload/delete key).
+2. Open the admin section on the site's `signup.html`, enter
+   `ADMIN_KEY`, and review pending requests (character, server,
+   optional contact). **Approve** or **reject** each one.
+   Duplicates — a character that already has a key or a pending
+   request — are rejected at submit, so they shouldn't reach
+   you. Pending requests expire after 30 days and are deleted;
+   rejected requests are deleted too.
+3. The approved player returns to `signup.html` with their
+   character name + the one-time retrieval code they were shown
+   at signup, and reveals their upload key (shown once) plus a
+   config download. An approved key not revealed within 14
+   days expires. No account, no password at any point.
+4. **Revoke** a player's upload access by deleting their
+   `KEY_<CharacterName>` Script Property. That stops future
+   uploads as that character; it doesn't delete logs already
+   posted (that's the delete keys, John + Stoutheart only).
 
-### Troubleshooting: "You do not have permission to call DriveApp.createFolder"
+Manual fallback still works if signup is down or someone can't
+use it: add Script Property `KEY_<CharacterName>` (new random
+value) yourself and send the player the key + receiver /exec
+URL privately. They set up `data/upload_config.json` as in
+Part A step 3.
 
-The web app was deployed but the Drive scope was never granted
-(the deploy-time authorization can be skipped/incomplete). Fix:
-open the project at script.google.com, pick `listFights` in the
-function dropdown, Run, review permissions and allow Drive.
-Then `//coach upload` in game - queued fights retry and land.
-If it still fails, redeploy the web app as a new version after
-authorizing.
+### Troubleshooting: Drive permission error
+
+Run `setupBattleCoachDrive` (or `listFights`) in the editor,
+allow Drive, redeploy as new version if needed. Queued fights
+retry and land.

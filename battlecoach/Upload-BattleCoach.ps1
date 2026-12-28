@@ -1,35 +1,44 @@
 #Requires -Version 3.0
 <#
 .SYNOPSIS
-    Uploads queued BattleCoach fights to the checklist charts page.
+    Uploads queued BattleCoach fights to the BattleCoach site.
 
 .DESCRIPTION
     BattleCoach queues fight JSON in data\upload_queue\ at fight end
     (auto-upload, fights 45s+ by default) or on //coach upload, then
     launches start_upload.vbs, which runs this script hidden. This
-    script POSTs each queued fight to the same Google Apps Script
-    receiver the XIchecklist compare page uses; the receiver checks
-    your private player key server-side and stores the fight for the
-    charts page. Sent files move to data\upload_queue\_sent\.
+    script POSTs each queued fight to BattleCoach's own Google
+    Apps Script receiver; the receiver checks your private player
+    key server-side and stores the fight for the charts page.
+    Sent files move to data\upload_queue\_sent\.
     The last result is written to data\upload_status.txt
     (//coach upload status in game).
 
-    Settings live in data\upload_config.json:
-      player              your character name
-      url                 Apps Script /exec URL
-      key                 your private player key (optional if
-                          xichecklist_config below is set)
+    Settings live in BattleCoach's own data\upload_config.json
+    (nothing is read from any XIchecklist config - a leftover
+    xichecklist_config field is ignored; move the key(s) into
+    this file as below and delete that line):
+      player              your main character name (fallback for
+                          old fights with no recorder stamp)
+      keys                per-character upload keys, one entry
+                          per character that uploads from this
+                          PC, e.g.
+                          "keys": { "YourName": "...",
+                                    "YourAlt": "..." }
+                          Multibox: each fight is stamped with
+                          the character who recorded it and
+                          uploaded under THAT character with
+                          keys.<name>; a character with no entry
+                          fails loudly instead of uploading as
+                          the wrong person.
+      key                 legacy single-character alternative to
+                          keys: your private player key, used
+                          only for the player above
+      url                 the BattleCoach receiver Apps Script
+                          /exec URL John gives you with your key
       helper_auto_update  true (default) lets this helper update
                           itself from GitHub (see below); set it
                           to false to opt out and update by hand
-      xichecklist_config  path to Sync-XIchecklist.config.json;
-                          the key is read from there so it lives in
-                          one place only. Multibox: each fight is
-                          stamped with the character who recorded it
-                          and uploaded under THAT character with
-                          Characters.<name>.key; the config player
-                          above is only the fallback for old fights
-                          with no stamp (PlayerKey / key).
 
     The key is never printed and never leaves this PC except in the
     POST to Google. Keep upload_config.json private.
@@ -60,7 +69,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.12.2'
+$script:HelperVersion = '1.12.6'
 $script:HelperUpdateUrl = 'https://raw.githubusercontent.com/' +
     'darthjohnboy/battlecoach/main/battlecoach/Upload-BattleCoach.ps1'
 # Captured at script scope: inside a function $MyInvocation
@@ -276,51 +285,70 @@ try {
     }
     $player = [string]$config.player
     $url = [string]$config.url
-    if ([string]::IsNullOrWhiteSpace($player) -or
-        [string]::IsNullOrWhiteSpace($url) -or
-        $url -like '*RECEIVER-NOT-SET*') {
-        Write-Status 'upload not configured: player/url missing in upload_config.json'
-        exit 1
+    # Pre-decouple leftover: never read, just point at the fix.
+    # (The addon shows the same steps in game once per load.)
+    $legacyXi = -not [string]::IsNullOrWhiteSpace(
+        [string]$config.xichecklist_config)
+    if ($legacyXi) {
+        Write-Host ('note: xichecklist_config in upload_config.json ' +
+            'is no longer read - move your key(s) into "keys" ' +
+            '({"CharacterName": "your key"}, one entry per ' +
+            'character), set "url" to the new BattleCoach ' +
+            'receiver url John gives you, and remove the ' +
+            'xichecklist_config line')
     }
-
-    # Load the XIchecklist config once (keys for every character).
-    $xi = $null
-    if (-not [string]::IsNullOrWhiteSpace([string]$config.xichecklist_config) -and
-        (Test-Path -LiteralPath ([string]$config.xichecklist_config))) {
-        try {
-            $xi = Get-Content -LiteralPath ([string]$config.xichecklist_config) `
-                -Raw -Encoding UTF8 | ConvertFrom-Json
-        } catch { $xi = $null }
+    # A usable key is present, non-blank and not a placeholder
+    # from upload_config.example.json (PASTE-...).
+    function Test-UsableKey([string]$k) {
+        return (-not [string]::IsNullOrWhiteSpace($k) -and
+            $k -notlike 'PASTE-*')
     }
-    # Key for one character: Characters.<name>.key first; the
-    # config player may also use PlayerKey / config key. Any other
-    # character with no configured key returns '' so the fight
-    # fails loudly instead of uploading as the wrong person.
+    # Key for one character: keys.<name> first; the config
+    # player may also use the legacy single config key. Any
+    # other character with no configured key returns '' so the
+    # fight fails loudly instead of uploading as the wrong
+    # person.
     function Get-KeyFor([string]$who) {
-        if ($null -ne $xi -and $null -ne $xi.Characters) {
-            $prop = $xi.Characters.PSObject.Properties |
-                Where-Object { $_.Name -eq $who } | Select-Object -First 1
-            if ($null -ne $prop) {
-                if ($prop.Value -is [string] -and
-                    -not [string]::IsNullOrWhiteSpace($prop.Value)) {
-                    return [string]$prop.Value
-                }
-                if (-not [string]::IsNullOrWhiteSpace([string]$prop.Value.key)) {
-                    return [string]$prop.Value.key
-                }
+        if ($null -ne $config.keys) {
+            $prop = $config.keys.PSObject.Properties |
+                Where-Object { $_.Name -eq $who } |
+                Select-Object -First 1
+            if ($null -ne $prop -and $prop.Value -is [string] -and
+                (Test-UsableKey ([string]$prop.Value))) {
+                return [string]$prop.Value
             }
         }
-        if ($who -eq $player) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$config.key) -and
-                [string]$config.key -ne 'PASTE-YOUR-KEY-HERE') {
-                return [string]$config.key
-            }
-            if ($null -ne $xi -and
-                -not [string]::IsNullOrWhiteSpace([string]$xi.PlayerKey)) {
-                return [string]$xi.PlayerKey
-            }
+        if ($who -eq $player -and
+            (Test-UsableKey ([string]$config.key))) {
+            return [string]$config.key
         }
         return ''
+    }
+    # url is always required. player is the fallback name for
+    # unstamped fights; a keys-only config still works for
+    # stamped fights, so player is only required when there is
+    # no usable keys entry at all (legacy player/key setup).
+    $hasKeysEntry = $false
+    if ($null -ne $config.keys) {
+        foreach ($prop in $config.keys.PSObject.Properties) {
+            if ($prop.Name -notin @('YourCharacterName',
+                                    'YourAltName') -and
+                $prop.Value -is [string] -and
+                (Test-UsableKey ([string]$prop.Value))) {
+                $hasKeysEntry = $true
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($url) -or
+        $url -like '*RECEIVER-NOT-SET*' -or
+        (-not $hasKeysEntry -and
+         ([string]::IsNullOrWhiteSpace($player) -or
+          $player -eq 'YourCharacterName'))) {
+        Write-Status ('upload not configured: set player, ' +
+            '"keys": {"CharacterName": "your key"} and url ' +
+            '(the BattleCoach receiver url John gives you) ' +
+            'in data\upload_config.json')
+        exit 1
     }
 
     if (-not (Test-Path -LiteralPath $queueDir)) {
@@ -357,7 +385,8 @@ try {
         if ([string]::IsNullOrWhiteSpace($key)) {
             $failed++
             $lastError = "$($file.Name): no key configured for $who " +
-                '(add Characters.' + $who + '.key to the XIchecklist config)'
+                '(add "' + $who + '": "your key" to "keys" in ' +
+                'data\upload_config.json)'
             continue
         }
         if ($DryRun) {
@@ -396,7 +425,7 @@ try {
     }
     if ($DryRun) { exit 0 }
     if ($failed -eq 0) {
-        Write-Status ("uploaded $sent fight(s) to checklist charts" +
+        Write-Status ("uploaded $sent fight(s) to BattleCoach" +
             $(if ($whoList.Count) { " (for " + ($whoList -join ', ') + ")" } else { '' }))
     } else {
         Write-Status "uploaded $sent, failed $failed - $lastError"

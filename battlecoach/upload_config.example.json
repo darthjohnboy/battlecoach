@@ -1,7 +1,9 @@
 {
-  "key": "PASTE-YOUR-KEY-HERE",
   "player": "YourCharacterName",
+  "keys": {
+    "YourCharacterName": "PASTE-YOUR-KEY-HERE",
+    "YourAltName": "PASTE-ALT-KEY-HERE"
+  },
   "url": "https://script.google.com/macros/s/RECEIVER-NOT-SET/exec",
-  "xichecklist_config": "",
   "helper_auto_update": true
 }

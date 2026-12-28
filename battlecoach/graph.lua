@@ -679,7 +679,7 @@ draw();
     return tpl
 end
 
--- Fight JSON for the XIchecklist compare site charts page.
+-- Fight JSON for the BattleCoach site charts page.
 function graph.json(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local function buckets(b)

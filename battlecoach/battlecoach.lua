@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.5
+BattleCoach v1.12.6
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -14,7 +14,7 @@ Commands:
   //coach live on|off  live mid-fight alerts (default on)
   //coach aoe [on|off|demo|ring N|cone N|clear|cal ...]
   //coach graph [export|open]  FFLogs-style party DPS HTML
-  //coach upload [now]  upload last fight to checklist charts
+  //coach upload [now]  upload last fight to the BattleCoach site
   //coach upload auto on|off  auto-upload at fight end (default off; needs upload_config.json)
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.5'
+_addon.version = '1.12.6'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -2548,15 +2548,17 @@ local function save_graph(f)
         'data/graph_' .. tag .. '.html'
 end
 
--- v1.5 auto-upload to the checklist compare charts page.
--- Same pattern as XIchecklist autosync: Lua never touches the
--- network (an Apps Script cold start would freeze the client);
--- it queues fight.json in data/upload_queue/ and launches
--- start_upload.vbs, which runs Upload-BattleCoach.ps1 hidden.
--- The helper reads the private key from data/upload_config.json
--- (or the XIchecklist config it points at) on this PC only and
--- POSTs to the Apps Script receiver, which checks the key
+-- v1.5 auto-upload to the BattleCoach site. Lua never touches
+-- the network (an Apps Script cold start would freeze the
+-- client); it queues fight.json in data/upload_queue/ and
+-- launches start_upload.vbs, which runs Upload-BattleCoach.ps1
+-- hidden. The helper reads the private per-character keys and
+-- the receiver url from BattleCoach's own
+-- data/upload_config.json on this PC only and POSTs to the
+-- BattleCoach Apps Script receiver, which checks the key
 -- server-side. The key never leaves the PC except to Google.
+-- v1.12.6: fully decoupled from XIchecklist - the old
+-- xichecklist_config pointer is no longer read anywhere.
 
 -- v1.8.3 local prune: uploaded fights live in
 -- data/upload_queue/_sent/ after the helper sends them. Delete
@@ -2603,51 +2605,90 @@ end
 -- fights the helper can never send. Loose JSON field scan only;
 -- key values are never printed or stored.
 local upload_notice_shown = false
+-- BattleCoach's own config only (v1.12.6 decouple):
+-- data/upload_config.json carries "url" (the BattleCoach
+-- receiver URL John gives you), "player" (fallback name for
+-- old unstamped fights) and per-character keys in a "keys"
+-- map: {"CharacterName": "key", ...} - one entry per
+-- character that uploads from this PC (multibox included).
+-- The legacy single "player" + "key" pair still works for a
+-- one-character setup. A non-empty "xichecklist_config" is a
+-- pre-decouple leftover: it is never read, and its presence
+-- means the migration below still needs doing, so it counts
+-- as not configured even if keys/url look fine.
+-- Returns true, or false + 'missing'|'legacy'.
 local function upload_configured()
     local base = windower.addon_path or 'addons/battlecoach/'
     local fh = io.open(base .. 'data/upload_config.json', 'r')
-    if not fh then return false end
+    if not fh then return false, 'missing' end
     local body = fh:read('*a') or ''
     fh:close()
     local function field(k)
         return body:match('"' .. k .. '"%s*:%s*"([^"]*)"') or ''
     end
-    local player, url = field('player'), field('url')
-    if player == '' or player == 'YourCharacterName'
-       or url == '' or url:find('RECEIVER-NOT-SET', 1, true) then
-        return false
+    local function usable_key(k)
+        return k ~= '' and not k:find('^PASTE%-')
     end
-    local key = field('key')
-    if key ~= '' and key ~= 'PASTE-YOUR-KEY-HERE' then
-        return true
+    local legacy = field('xichecklist_config') ~= ''
+    local url = field('url')
+    if url == '' or url:find('RECEIVER-NOT-SET', 1, true) then
+        return false, legacy and 'legacy' or 'missing'
     end
-    local xi_path = field('xichecklist_config')
-    if xi_path ~= '' then
-        local xh = io.open(xi_path, 'r')
-        if xh then
-            local xbody = xh:read('*a') or ''
-            xh:close()
-            if xbody:find('"key"', 1, true)
-               or xbody:find('PlayerKey', 1, true)
-               or xbody:find('Characters', 1, true) then
-                return true
-            end
+    -- Who is THIS client? Its own key must be present, or an
+    -- alt would look configured here and fail in the helper.
+    local me = self_character_name()
+    local function covers(who)
+        return not me or who == me
+    end
+    local keys_body = body:match('"keys"%s*:%s*{(.-)}') or ''
+    for name, k in keys_body:gmatch(
+            '"([^"]+)"%s*:%s*"([^"]*)"') do
+        if name ~= 'YourCharacterName'
+           and name ~= 'YourAltName'
+           and usable_key(k) and covers(name) then
+            if legacy then return false, 'legacy' end
+            return true
         end
     end
-    return false
+    local player, key = field('player'), field('key')
+    if player ~= '' and player ~= 'YourCharacterName'
+       and usable_key(key) and covers(player) then
+        if legacy then return false, 'legacy' end
+        return true
+    end
+    return false, legacy and 'legacy' or 'missing'
 end
 local function maybe_upload_notice()
     if upload_notice_shown or not settings.upload_auto then
         return
     end
-    if upload_configured() then return end
+    local ok, why = upload_configured()
+    if ok then return end
     upload_notice_shown = true
-    chat('upload not configured: auto-upload is on but ' ..
-        'data/upload_config.json is missing or has no ' ..
-        'player/url/key. Fix: copy upload_config.example.json ' ..
-        'to data/upload_config.json and set player, url and ' ..
-        'key (or xichecklist_config) - or ' ..
-        '//coach upload auto off.')
+    local me = self_character_name() or 'YourCharacterName'
+    if why == 'legacy' then
+        chat('upload not configured: xichecklist_config in ' ..
+            'data/upload_config.json is no longer read ' ..
+            '(BattleCoach has its own config now). Fix: ' ..
+            '1) move your key(s) into that file as "keys": ' ..
+            '{"' .. me .. '": "your key"} - one entry per ' ..
+            'character that uploads from this PC; ' ..
+            '2) set "url" to the new BattleCoach receiver ' ..
+            'url John gives you; ' ..
+            '3) remove the xichecklist_config line. ' ..
+            'Then //coach upload. Or //coach upload auto off.')
+    else
+        chat('upload not configured: auto-upload is on but ' ..
+            'data/upload_config.json is missing or incomplete. ' ..
+            'Fix: copy upload_config.example.json to ' ..
+            'data/upload_config.json, then set "player" to ' ..
+            'your character, "keys": {"' .. me .. '": ' ..
+            '"the key John issued you"} (add an entry per ' ..
+            'alt that uploads from this PC; the old single ' ..
+            '"key" field also works for one character), and ' ..
+            '"url" to the BattleCoach receiver url John ' ..
+            'gives you. Or //coach upload auto off.')
+    end
 end
 
 local function queue_upload(f, force)
