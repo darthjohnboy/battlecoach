@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.12.5
+- Long-session freeze fix: the mid-fight reload snapshot serialized the whole fight table every 10 seconds (380KB after a long session, on every multibox client at once). It now writes at most every 60 seconds, staggered per character, from a slim copy (timeline/WS/graph tails capped, old party buckets coarsened in the snapshot only) - totals and counters stay exact, reload restore still works, unload still saves at once. Weapon-skill lists are tail-capped with exact counters, capped lists batch-trim instead of shifting every insert, and fight-end JSON is built once instead of twice in the same frame.
+
 ## 1.12.4
 
 - Performance pass (multibox load): party membership is cached

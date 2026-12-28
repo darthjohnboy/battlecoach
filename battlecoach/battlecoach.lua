@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.4
+BattleCoach v1.12.5
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.4'
+_addon.version = '1.12.5'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -259,7 +259,8 @@ local function new_fight(now)
         target_name = nil, target_id = nil,
         events = {}, dealt = 0, taken = 0, healed = 0,
         melee_hit = 0, melee_miss = 0, ranged_hit = 0,
-        ranged_miss = 0, ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0,
+        ranged_miss = 0, ws = {}, ws_all = {}, ws_count = 0, ws_all_count = 0,
+        ws_miss = 0, ws_tp_sum = 0,
         tp_overcap_secs = 0, tp_full_secs = 0,
         by_dealt = {}, by_taken = {}, enemy_moves = {},
         enemy_spells = {}, enemy_buff_casts = 0,
@@ -349,7 +350,81 @@ local function serialize_value(v, depth, out)
         out[#out + 1] = 'nil'
     end
 end
-local function persist_fight_snapshot()
+-- v1.12.5 freeze fix: the 10s full-fight snapshot was the only
+-- heavy synchronous job on a 10s cadence (380KB on PC after a
+-- long session, x3 multibox clients, hundreds of thousands of
+-- string fragments for the Lua 5.1 GC every write). Now: 60s
+-- interval, per-character stagger so clients do not write in
+-- the same second, and a slim copy - timeline/WS/graph tails
+-- capped, party buckets coarsened to 15s in the snapshot only.
+-- Totals/counters stay exact; only old-tail resolution drops
+-- if a reload restores from it. Unload still persists at once.
+local persist_fight_snapshot
+do
+local function tail_copy(list, cap)
+    if type(list) ~= 'table' then return list end
+    local n = #list
+    if n <= cap then return list end
+    local out = {}
+    for i = n - cap + 1, n do out[#out + 1] = list[i] end
+    return out
+end
+local function snapshot_fight_copy(f)
+    local copy = {}
+    for k, v in pairs(f) do
+        if type(k) ~= 'string' or k:sub(1, 1) ~= '_' then
+            copy[k] = v
+        end
+    end
+    copy.events = tail_copy(f.events, 200)
+    copy.graph_events = tail_copy(f.graph_events, 300)
+    copy.boss_hp = tail_copy(f.boss_hp, 500)
+    copy.ws = tail_copy(f.ws, 500)
+    copy.ws_all = tail_copy(f.ws_all, 1000)
+    copy.recent = nil -- death-recap ring, rebuilds in seconds
+    if type(f.party) == 'table' then
+        local party = {}
+        local horizon = math.max(0, os.time() - (f.start or 0)
+            - 600)
+        for id, e in pairs(f.party) do
+            if type(e) == 'table' then
+                local ec = {}
+                for k, v in pairs(e) do ec[k] = v end
+                for _, key in ipairs({'dealt_b', 'taken_b',
+                                      'healed_b', 'active_b'}) do
+                    local b = e[key]
+                    if type(b) == 'table' then
+                        local nb = {}
+                        for sec, val in pairs(b) do
+                            if type(sec) == 'number' then
+                                if sec < horizon then
+                                    local a = math.floor(sec / 15)
+                                        * 15
+                                    if key == 'active_b' then
+                                        nb[a] = true
+                                    else
+                                        nb[a] = (nb[a] or 0) + val
+                                    end
+                                else
+                                    nb[sec] = val
+                                end
+                            end
+                        end
+                        nb._r = math.max(b._r or 0,
+                            math.floor(horizon / 15) * 15)
+                        ec[key] = nb
+                    end
+                end
+                party[id] = ec
+            else
+                party[id] = e
+            end
+        end
+        copy.party = party
+    end
+    return copy
+end
+persist_fight_snapshot = function()
     if not F or not F.active then return false end
     local name = self_character_name()
     local path = snapshot_path()
@@ -357,7 +432,7 @@ local function persist_fight_snapshot()
     local out = {'return {saved_at=', tostring(os.time()),
                  ',character=', string.format('%q', name),
                  ',fight='}
-    serialize_value(F, 0, out)
+    serialize_value(snapshot_fight_copy(F), 0, out)
     out[#out + 1] = '}\n'
     pcall(function()
         if windower.create_dir then
@@ -371,6 +446,7 @@ local function persist_fight_snapshot()
     fh:close()
     last_snapshot_at = os.time()
     return true
+end
 end
 local function clear_fight_snapshot()
     -- Own snapshot only; other clients' files are theirs.
@@ -948,9 +1024,21 @@ local function stamp()
     return string.format('%d:%02d', math.floor(s / 60), s % 60)
 end
 
+-- Batch-trim capped lists: table.remove(list, 1) on every
+-- insert past the cap shifts the whole array each time.
+local function trim_tail(list, cap)
+    if #list > cap + 64 then
+        local keep = {}
+        for i = #list - cap + 1, #list do
+            keep[#keep + 1] = list[i]
+        end
+        for i = 1, #list do list[i] = keep[i] end
+    end
+    return list
+end
 log_event = function(text)
     F.events[#F.events + 1] = stamp() .. ' ' .. text
-    if #F.events > 600 then table.remove(F.events, 1) end
+    trim_tail(F.events, 600)
 end
 
 local function add_to(tbl, name, dmg)
@@ -1549,7 +1637,7 @@ local function graph_event(kind, who, detail, amt)
         at = math.max(0, os.time() - F.start), kind = kind,
         who = who or '', detail = detail or '', amt = amt or 0}
     F.graph_events[#F.graph_events + 1] = ev
-    if #F.graph_events > 800 then table.remove(F.graph_events, 1) end
+    trim_tail(F.graph_events, 800)
     return ev
 end
 
@@ -1597,7 +1685,7 @@ local function boss_hp_note(id)
     if mob.hpp ~= F.last_boss_hpp or at - F.last_boss_at >= 5 then
         F.boss_hp[#F.boss_hp + 1] = {at = at, hpp = mob.hpp,
             name = mob.name or F.target_name or ''}
-        if #F.boss_hp > 2000 then table.remove(F.boss_hp, 1) end
+        trim_tail(F.boss_hp, 2000)
         F.last_boss_at, F.last_boss_hpp = at, mob.hpp
     end
 end
@@ -1612,7 +1700,7 @@ local function recap_note(id, kind, detail, amt)
         local list = store[id]
         list[#list + 1] = {at = at, kind = kind,
             detail = detail or '', amt = amt or 0}
-        while #list > 30 do table.remove(list, 1) end
+        trim_tail(list, 30)
     end
     if F.active then push(F.recent) end
     if EP then push(EP.recent) end
@@ -2134,8 +2222,8 @@ local function recommendations_uncached(f)
             'Madrigal / Hunter\'s Roll, or food swap.',
             pct(f.melee_hit, swings), f.melee_hit, swings)
     end
-    if #f.ws >= 3 then
-        local avg_tp = f.ws_tp_sum / #f.ws
+    if (f.ws_count or #f.ws) >= 3 then
+        local avg_tp = f.ws_tp_sum / (f.ws_count or #f.ws)
         if avg_tp >= 2200 then
             recs[#recs + 1] = string.format(
                 'Average WS at %.0f TP. WS closer to 1000 unless ' ..
@@ -2212,7 +2300,7 @@ local function recommendations(f)
         f.max_hit_name or '', f.taken, f.low_hp_secs, f.min_hpp,
         f.silences, f.stuns, f.dispels, f.enemy_buff_casts,
         f.hate_flips, f.hate_on_me_secs, f.melee_hit,
-        f.melee_miss, #f.ws, f.ws_tp_sum, f.tp_overcap_secs,
+        f.melee_miss, f.ws_count or #f.ws, f.ws_tp_sum, f.tp_overcap_secs,
         f.ws_miss, f.sample_secs, f.debuff_resisted, f.dealt}
     for name, e in pairs(f.enemy_spells) do
         parts[#parts + 1] = name .. e.count .. ':' .. e.total
@@ -2262,17 +2350,17 @@ local function report_lines(f)
             'Melee %d/%d = %.0f%% acc', f.melee_hit, swings,
             pct(f.melee_hit, swings))
     end
-    if #f.ws > 0 then
+    if (f.ws_count or #f.ws) > 0 then
         local parts = {}
         for _, w in ipairs(f.ws) do
             parts[#parts + 1] = string.format('%s %d%s', w.name,
                 w.dmg, w.miss and ' MISS' or '')
         end
         lines[#lines + 1] = string.format(
-            'WS x%d (avg TP %.0f): %s', #f.ws,
-            f.ws_tp_sum / #f.ws, table.concat(parts, ', '))
+            'WS x%d (avg TP %.0f): %s', f.ws_count or #f.ws,
+            f.ws_tp_sum / (f.ws_count or #f.ws), table.concat(parts, ', '))
     end
-    if feature_on('wseff') and #f.ws > 0 then
+    if feature_on('wseff') and (f.ws_count or #f.ws) > 0 then
         local e = ws_efficiency(f)
         if e then
             lines[#lines + 1] = string.format(
@@ -2396,6 +2484,38 @@ local function save_report(f)
     pcall(function() file:write(body) end)
 end
 
+-- Fight-end JSON was built twice in one frame (save_graph +
+-- queue_upload), each a full encode of every bucket/WS row.
+-- Cache per fight, keyed by the totals that change while live.
+graph_mod.fight_json = function(f)
+    if not graph_mod or not graph_mod.json then return nil end
+    local jobs = {}
+    if f.self_job then
+        jobs[#jobs + 1] = (f.self_job.job or '') .. '/'
+            .. (f.self_job.sub_job or '')
+    end
+    for name, e in pairs(f.jobs or {}) do
+        jobs[#jobs + 1] = name .. '=' .. (e.job or '')
+            .. '/' .. (e.sub_job or '')
+    end
+    for _, e in pairs(f.party or {}) do
+        jobs[#jobs + 1] = (e.name or '') .. ':'
+            .. (e.job or '') .. '/' .. (e.sub_job or '')
+    end
+    table.sort(jobs)
+    local key = table.concat({f.ended or 0, f.dealt or 0,
+        table.concat(jobs, ','),
+        f.taken or 0, f.healed or 0, f.ws_count or #(f.ws or {}),
+        f.ws_all_count or #(f.ws_all or {}),
+        #(f.events or {}), f.category or '',
+        f.difficulty or ''}, '|')
+    if f._json_key == key and f._json_body then
+        return f._json_body
+    end
+    local body = graph_mod.json(f)
+    f._json_key, f._json_body = key, body
+    return body
+end
 local function save_graph(f)
     if f then
         f.features = feature_snapshot()
@@ -2415,7 +2535,7 @@ local function save_graph(f)
     local ok4, jfile = pcall(files.new,
         'data/fight_' .. tag .. '.json', true)
     if ok4 and jfile and graph_mod.json then
-        pcall(function() jfile:write(graph_mod.json(f)) end)
+        pcall(function() jfile:write(graph_mod.fight_json(f)) end)
     end
     local ok2, file = pcall(files.new,
         'data/graph_' .. tag .. '.html', true)
@@ -2577,7 +2697,7 @@ local function queue_upload(f, force)
         f.start or os.time(), who, target)
     local fh = io.open(base .. 'data/upload_queue/' .. name, 'w')
     if not fh then return false, 'could not write upload queue' end
-    fh:write(graph_mod.json(f))
+    fh:write(graph_mod.fight_json(f))
     fh:close()
     local launched = false
     if windower.execute then
@@ -2717,7 +2837,8 @@ local function ep_start()
           tracked = {}, recent_kills = {}, buff_secs = {},
           party_buffs = {}, party_debuffs = {}, recent = {},
           sample_secs = 0, last_sample = 0, jobs = {},
-          ws = {}, ws_all = {}, ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
+          ws = {}, ws_all = {}, ws_count = 0, ws_all_count = 0,
+        ws_miss = 0, ws_tp_sum = 0, last_ws_at = nil,
           self_job = nil, zone = zname, zone_id = zid}
     rebuild_party_jobs()
     capture_jobs(EP)
@@ -2739,6 +2860,8 @@ local function ep_stop()
     -- self WS landed in the per-mob fight (reset each chain)
     -- and the session export carried a fresh empty ws list.
     S.ws_all = EP.ws_all or {}
+    S.ws_count = EP.ws_count or #(EP.ws or {})
+    S.ws_all_count = EP.ws_all_count or #S.ws_all
     S.ws, S.ws_miss, S.ws_tp_sum = EP.ws or {}, EP.ws_miss or 0,
         EP.ws_tp_sum or 0
     S.buff_secs, S.party_buffs = EP.buff_secs, EP.party_buffs
@@ -3187,6 +3310,8 @@ windower.register_event('action', function(act)
                             miss = miss, at = at,
                             interval = interval}
                         F.ws_all[#F.ws_all + 1] = ws_all_row
+                        F.ws_all_count = (F.ws_all_count or 0) + 1
+                        trim_tail(F.ws_all, 2000)
                         ws_event_row = graph_event('ws', who,
                             name, dmg)
                         if EP then
@@ -3208,6 +3333,9 @@ windower.register_event('action', function(act)
                                 interval = ep_int}
                             EP.ws_all[#EP.ws_all + 1] =
                                 ep_ws_all_row
+                            EP.ws_all_count =
+                                (EP.ws_all_count or 0) + 1
+                            trim_tail(EP.ws_all, 2000)
                         end
                     end
                 end
@@ -3338,6 +3466,8 @@ windower.register_event('action', function(act)
                         interval = F.last_ws_at
                             and (ws_at - F.last_ws_at) or nil}
                     F.ws[#F.ws + 1] = ws_packet_row
+                    F.ws_count = (F.ws_count or 0) + 1
+                    trim_tail(F.ws, 1000)
                     F.last_ws_at = ws_at
                     F.ws_tp_sum = F.ws_tp_sum + tp
                     if miss then F.ws_miss = F.ws_miss + 1 end
@@ -3354,6 +3484,8 @@ windower.register_event('action', function(act)
                             interval = EP.last_ws_at
                                 and (ep_at - EP.last_ws_at) or nil}
                         EP.ws[#EP.ws + 1] = ep_ws_packet_row
+                        EP.ws_count = (EP.ws_count or 0) + 1
+                        trim_tail(EP.ws, 1000)
                         EP.last_ws_at = ep_at
                         EP.ws_tp_sum = (EP.ws_tp_sum or 0) + tp
                         if miss then
@@ -3771,7 +3903,16 @@ local function sample()
     F.last_sample = now
     if dt <= 0 then return end
     F.sample_secs = F.sample_secs + dt
-    if now - last_snapshot_at >= 10 then
+    -- 60s + per-character stagger (0-19s): multibox clients
+    -- must not serialize/write in the same second.
+    local stagger = 0
+    local cname = self_character_name()
+    if cname then
+        for i = 1, #cname do
+            stagger = (stagger + cname:byte(i)) % 20
+        end
+    end
+    if now - last_snapshot_at >= 60 + stagger then
         persist_fight_snapshot()
     end
     boss_hp_note(F.target_id)
@@ -4233,7 +4374,7 @@ local function fight_lines(f, state, state_color)
         f.dealt / dur, f.dealt, acc)
     lines[#lines + 1] = string.format('WS x%d (miss %d)  avg TP %s  SC x%d',
         #f.ws, f.ws_miss, avg_tp, f.skillchains)
-    if feature_on('wseff') and #f.ws > 0 then
+    if feature_on('wseff') and (f.ws_count or #f.ws) > 0 then
         local e = ws_efficiency(f)
         if e then
             lines[#lines + 1] = string.format(
