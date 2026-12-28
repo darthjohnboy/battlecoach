@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.12.7
+
+- Coach thresholds scale with fight length and party size
+  instead of using absolute counts, so a 3-minute and a
+  12-minute fight at the same rate get the same verdict and
+  sparse counts over a long fight no longer flag. Enemy
+  casts (1.0/min), TP moves (1.3/min), enemy buffs
+  (0.7/min), hate flips (1.0/min), debuffs landing on you
+  (0.7/min) and your debuffs resisted (1.0/min) are rates
+  with small minimum counts for short fights; time under
+  30% HP and time sat at 3000 TP are shares of the fight
+  (5%+, minimum 10s/15s); weapon-skill misses are a share
+  of WS fired (15%+, minimum 2); key-buff uptime already
+  was a percentage and now also needs sampling to cover at
+  least half the fight. Damage taken share and hate time
+  share are judged against your even 1/N party split:
+  eating 2.5x your share flags sustained intake at
+  100/sec instead of 150/sec, half your share (party-wide
+  AoE) needs 200/sec, and hate flips only flag when hate
+  actually sat on you beyond your share. Deaths and
+  biggest-hit-%-of-HP stay absolute. Coach lines show the
+  observed rate/share; panel wrap and chat report unchanged
+  in shape. Anchors are the old thresholds read as a
+  ~3-minute fight, so typical-length verdicts are unchanged.
+
 ## 1.12.6
 
 - **Action required if you upload: BattleCoach config is fully

@@ -1,5 +1,5 @@
 --[[
-BattleCoach v1.12.6
+BattleCoach v1.12.7
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -33,7 +33,7 @@ Commands:
 
 _addon.name = 'BattleCoach'
 _addon.author = 'Bruno'
-_addon.version = '1.12.6'
+_addon.version = '1.12.7'
 _addon.commands = {'battlecoach', 'coach', 'blog'}
 
 local res = require('resources')
@@ -2129,6 +2129,16 @@ end
 
 -- Recommendation rules. Every line is tied to an observed number;
 -- nothing here guesses hidden rates.
+-- v1.12.7 threshold scaling: counts that grow with fight length
+-- are judged as rates/shares, not absolutes, so a 3-minute and a
+-- 12-minute fight at the same rate get the same verdict. Each
+-- scaled rule keeps a small minimum count/sample so a 20-second
+-- fight cannot trip a rate on one event. Anchors are the old
+-- absolute thresholds read as a ~3-minute fight (e.g. 3 enemy
+-- casts = 1.0/min). Deaths and biggest-hit-%-of-HP stay absolute:
+-- one death / one 25%-of-HP hit matters at any duration.
+-- Party size enters where the fair share depends on it: damage
+-- taken share and hate time share vs the 1/N even split.
 local function trunc_names(t)
     if #t > 40 then return t:sub(1, 38) .. '..' end
     return t
@@ -2138,6 +2148,39 @@ local function recommendations_uncached(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local me = windower.ffxi.get_player()
     local max_hp = (me and me.vitals and me.vitals.max_hp) or 0
+    local mins = dur / 60
+    -- count >= rate/min, with a minimum-count floor for short fights
+    local function rate_hit(count, per_min, floor)
+        return count >= (floor or 1) and count >= per_min * mins
+    end
+    -- seconds >= share of fight, with a minimum-seconds floor
+    local function share_hit(secs, share, floor)
+        return secs >= (floor or 0) and secs >= share * dur
+    end
+    -- Rate text only once a minute of fight backs it; shorter
+    -- fights would extrapolate absurd per-minute numbers.
+    local function rate_txt(count)
+        if dur < 60 then return '' end
+        return string.format('%.1f/min, ', count / mins)
+    end
+    -- Party size for fair-share context: recorded jobs first
+    -- (same-zone party), else friendly buckets that took/dealt.
+    local party_n = 0
+    for _ in pairs(f.jobs or {}) do party_n = party_n + 1 end
+    if party_n == 0 then
+        for _ in pairs(f.party or {}) do party_n = party_n + 1 end
+    end
+    party_n = math.max(1, math.min(18, party_n))
+    local party_taken = 0
+    for _, e in pairs(f.party or {}) do
+        party_taken = party_taken + (e.taken or 0)
+    end
+    -- Your share of all friendly damage taken (nil when unknown:
+    -- no party buckets, or buckets do not cover your intake).
+    local taken_share = nil
+    if party_taken > 0 and party_taken >= f.taken then
+        taken_share = pct(f.taken, party_taken)
+    end
 
     if #f.deaths > 0 then
         for _, d in ipairs(f.deaths) do
@@ -2157,20 +2200,30 @@ local function recommendations_uncached(f)
                 'DT/hybrid set for that move, or stun it.',
             f.max_hit_taken, f.max_hit_name or '?',
             pct(f.max_hit_taken, max_hp))
-    elseif f.taken / dur >= 150 and dur >= 30 then
+    elseif dur >= 30 and f.taken / dur >= (taken_share
+            and not tanking and party_n >= 3
+            and taken_share >= 250 / party_n and 100
+            or taken_share and not tanking and party_n >= 3
+            and taken_share <= 50 / party_n and 200 or 150) then
+        -- Sustained intake is a rate already; party share moves
+        -- the bar: eating 2.5x your even share flags at 100/sec,
+        -- half your even share (party-wide AoE) needs 200/sec.
+        local share_txt = taken_share and string.format(
+            ' (%.0f%% of party taken)', taken_share) or ''
         recs[#recs + 1] = string.format(tanking
-            and 'Damage taken %.0f/sec sustained while tanking. ' ..
-                'Stay in hybrid/DT; that intake is the job.'
-            or 'Damage taken %.0f/sec sustained. Hybrid/DT set ' ..
-                'will beat a glass TP set here.', f.taken / dur)
+            and 'Damage taken %.0f/sec sustained%s while ' ..
+                'tanking. Stay in hybrid/DT; intake is the job.'
+            or 'Damage taken %.0f/sec sustained%s. Hybrid/DT ' ..
+                'set will beat a glass TP set here.',
+            f.taken / dur, share_txt)
     end
-    if f.low_hp_secs >= 10 then
+    if share_hit(f.low_hp_secs, 0.05, 10) then
         recs[#recs + 1] = string.format(tanking
-            and 'Spent %ds under 30%% HP (low %d%%) while ' ..
-                'tanking. DT set + healer/trust coverage check.'
-            or 'Spent %ds under 30%% HP (low %d%%). Earlier DT ' ..
-                'swap or a dedicated healer/trust.',
-            f.low_hp_secs, f.min_hpp)
+            and 'Spent %ds (%.0f%% of fight) under 30%% HP ' ..
+                '(low %d%%) while tanking. DT + healer check.'
+            or 'Spent %ds (%.0f%% of fight) under 30%% HP ' ..
+                '(low %d%%). Earlier DT swap / dedicated healer.',
+            f.low_hp_secs, pct(f.low_hp_secs, dur), f.min_hpp)
     end
 
     local spell_total, spell_dmg = 0, 0
@@ -2178,11 +2231,11 @@ local function recommendations_uncached(f)
         spell_total = spell_total + e.count
         spell_dmg = spell_dmg + e.total
     end
-    if spell_total >= 3 and f.silences == 0 then
+    if rate_hit(spell_total, 1.0, 3) and f.silences == 0 then
         recs[#recs + 1] = string.format(
-            'Enemy cast %d spells (%d dmg), nobody silenced/' ..
-            'Addled it. Silence/Addle/stun casts, or MDB/MEVA.',
-            spell_total, spell_dmg)
+            'Enemy cast %d spells (%s%d dmg), nobody ' ..
+            'silenced/Addled. Silence/Addle/stun, or MDB/MEVA.',
+            spell_total, rate_txt(spell_total), spell_dmg)
     end
     local move_total, move_dmg, worst_move, worst_dmg = 0, 0, nil, 0
     for name, e in pairs(f.enemy_moves) do
@@ -2190,29 +2243,37 @@ local function recommendations_uncached(f)
         move_dmg = move_dmg + e.total
         if e.max > worst_dmg then worst_dmg, worst_move = e.max, name end
     end
-    if move_total >= 4 and f.stuns == 0 and move_dmg > 0 then
+    if rate_hit(move_total, 4 / 3, 4) and f.stuns == 0
+       and move_dmg > 0 then
         recs[#recs + 1] = string.format(
-            '%d enemy TP moves (%d dmg, worst %s %d), nobody ' ..
-            'stunned. Stun rotation / TP denial cuts this.',
-            move_total, move_dmg, worst_move or '?', worst_dmg)
+            '%d enemy TP moves (%s%d dmg, worst %s %d), ' ..
+            'nobody stunned. Stun rotation / TP denial.',
+            move_total, rate_txt(move_total), move_dmg,
+            worst_move or '?', worst_dmg)
     end
-    if f.enemy_buff_casts >= 2 and f.dispels == 0 then
+    if rate_hit(f.enemy_buff_casts, 2 / 3, 2)
+       and f.dispels == 0 then
         local names = {}
         for n in pairs(f.enemy_buff_names) do names[#names + 1] = n end
         table.sort(names)
         recs[#recs + 1] = string.format(
-            'Enemy buffed %dx (%s), nobody dispelled. ' ..
-            'Dispel / Finale slot.',
-            f.enemy_buff_casts,
+            'Enemy buffed %dx (%s%s), nobody ' ..
+            'dispelled. Dispel / Finale slot.',
+            f.enemy_buff_casts, rate_txt(f.enemy_buff_casts),
             trunc_names(table.concat(names, ', ')))
     end
-    if f.hate_flips >= 3 then
+    -- Hate: flips as a rate, and time-on-you as a share vs the
+    -- 1/N even split (solo/duo: share is meaningless, rate only).
+    local hate_share = pct(f.hate_on_me_secs, dur)
+    if rate_hit(f.hate_flips, 1.0, 3)
+       and (tanking or party_n < 3
+            or hate_share >= math.max(10, 150 / party_n)) then
         recs[#recs + 1] = string.format(tanking
-            and 'Hate flipped %d times (on you %ds, tanking). ' ..
-                'Enmity tools / DT set to hold it steadier.'
-            or 'Hate flipped %d times (on you %ds). Let tank ' ..
-                'build first, dump hate, or -enmity TP set.',
-            f.hate_flips, f.hate_on_me_secs)
+            and 'Hate flipped %d times (%son you %.0f%%, ' ..
+                'tanking). Enmity tools / DT to hold it.'
+            or 'Hate flipped %d times (%son you %.0f%%). Let ' ..
+                'tank build, dump hate, -enmity set.',
+            f.hate_flips, rate_txt(f.hate_flips), hate_share)
     end
 
     local swings = f.melee_hit + f.melee_miss
@@ -2231,18 +2292,24 @@ local function recommendations_uncached(f)
                 avg_tp)
         end
     end
-    if f.tp_overcap_secs >= 15 then
+    if share_hit(f.tp_overcap_secs, 0.05, 15) then
         recs[#recs + 1] = string.format(
-            'Sat at 3000 TP for %ds. WS earlier or spend on ' ..
-            'a second WS / skillchain partner.', f.tp_overcap_secs)
+            'Sat at 3000 TP for %ds (%.0f%% of fight). WS ' ..
+            'earlier, or spend on a skillchain partner.',
+            f.tp_overcap_secs, pct(f.tp_overcap_secs, dur))
     end
-    if f.ws_miss >= 2 then
+    local ws_total = f.ws_count or #f.ws
+    if f.ws_miss >= 2 and ws_total > 0
+       and pct(f.ws_miss, ws_total) >= 15 then
+        -- Misses as a share of WS fired: 2/6 is a set problem,
+        -- 2/40 over a long fight is noise.
         recs[#recs + 1] = string.format(
-            '%d weapon skills missed outright. WS accuracy set / ' ..
-            'acc food before more attack.', f.ws_miss)
+            '%d/%d weapon skills missed (%.0f%%). WS accuracy ' ..
+            'set / acc food before more attack.',
+            f.ws_miss, ws_total, pct(f.ws_miss, ws_total))
     end
 
-    if f.sample_secs >= 30 then
+    if f.sample_secs >= 30 and f.sample_secs >= dur * 0.5 then
         local weak = {}
         for name, secs in pairs(f.buff_secs) do
             if KEY_BUFF[name:lower()] then
@@ -2262,18 +2329,21 @@ local function recommendations_uncached(f)
     end
 
     for name, e in pairs(f.debuffs_on_me) do
-        if e.count >= 2 or e.secs >= 20 then
+        if rate_hit(e.count, 2 / 3, 2)
+           or share_hit(e.secs, 0.10, 20) then
             recs[#recs + 1] = string.format(
-                '%s landed on you %dx (%ds total). Erase/-na, ' ..
-                'barspell, Panacea, or MEVA swap for that move.',
-                name, e.count, e.secs)
+                '%s landed on you %dx (%ds, %.0f%% of fight). ' ..
+                'Erase/-na, barspell, Panacea, or MEVA swap.',
+                name, e.count, e.secs, pct(e.secs, dur))
         end
     end
-    if f.debuff_resisted >= 3 then
+    if rate_hit(f.debuff_resisted, 1.0, 3) then
         recs[#recs + 1] = string.format(
-            'Your debuffs resisted %d times. MAcc set / ' ..
+            'Your debuffs resisted %d times (%s). MAcc set / ' ..
             'Languor / Frazzle before re-casting.',
-            f.debuff_resisted)
+            f.debuff_resisted,
+            dur >= 60 and string.format('%.1f/min',
+                f.debuff_resisted / mins) or 'short fight')
     end
     if dur >= 60 and f.dealt > 0 and f.dealt / dur < 300
        and swings >= 20 then
@@ -2302,6 +2372,15 @@ local function recommendations(f)
         f.hate_flips, f.hate_on_me_secs, f.melee_hit,
         f.melee_miss, f.ws_count or #f.ws, f.ws_tp_sum, f.tp_overcap_secs,
         f.ws_miss, f.sample_secs, f.debuff_resisted, f.dealt}
+    -- v1.12.7: party size / taken share feed scaled thresholds.
+    local pn, pb, pt = 0, 0, 0
+    for _ in pairs(f.jobs or {}) do pn = pn + 1 end
+    for _, e in pairs(f.party or {}) do
+        pb = pb + 1
+        pt = pt + (e.taken or 0)
+    end
+    if pn == 0 then pn = pb end
+    parts[#parts + 1] = pn .. ':' .. pt
     for name, e in pairs(f.enemy_spells) do
         parts[#parts + 1] = name .. e.count .. ':' .. e.total
     end

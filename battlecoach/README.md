@@ -133,6 +133,14 @@ section, for example:
 - Haste uptime 45% -> reapply sooner
 - Average WS at 2400 TP -> WS closer to 1000
 
+Coach thresholds scale with the fight: enemy casts/TP
+moves/buffs are judged by rate per minute, low-HP and
+3000-TP time by share of the fight, and damage taken /
+hate by your share vs the party - so a long fight is
+not flagged for counts that were sparse, and the same
+rate gets the same verdict at any length. Deaths and
+biggest-hit-%-of-HP stay absolute.
+
 The full report and timeline are also saved to
 `addons/battlecoach/data/last_fight_<character>.txt`.
 
@@ -247,7 +255,7 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.6. Author: Bruno.
+Version 1.12.7. Author: Bruno.
 
 ## Auto-upload to the BattleCoach site
 
