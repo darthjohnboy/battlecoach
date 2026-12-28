@@ -4,6 +4,12 @@
 --
 -- How it works: fetches update.txt from the addon's GitHub repo
 -- (raw.githubusercontent.com, HTTPS via Windower's bundled ssl.https).
+-- cfg.repos may list several repo names (e.g. {'battlecoach',
+-- 'vanalogs'} across a GitHub repo rename): the manifest is fetched
+-- from every listed repo and the newest version wins, so updates
+-- keep working before and after the rename whether or not GitHub
+-- redirects the old raw URL. Files download from the repo that
+-- served the winning manifest first, then the others.
 -- Manifest format, one entry per line:
 --   version 1.2.3
 --   <path/in/repo> <path/in/addon/folder>
@@ -113,15 +119,62 @@ local function fetch(url)
     return table.concat(chunks)
 end
 
-local function raw_url(repo_path)
+local function repo_list()
+    if cfg and type(cfg.repos) == 'table' and #cfg.repos > 0 then
+        return cfg.repos
+    end
+    return {cfg and cfg.repo or 'battlecoach'}
+end
+
+local function raw_url(repo, repo_path)
     return 'https://raw.githubusercontent.com/darthjohnboy/'
-        .. cfg.repo .. '/main/' .. repo_path
+        .. repo .. '/main/' .. repo_path
+end
+
+-- Fetch repo_path trying the preferred repo first, then every
+-- other listed repo. Returns body, or nil + last error.
+local function fetch_from_repos(repo_path, preferred)
+    local order, seen = {}, {}
+    if preferred then
+        order[#order + 1] = preferred; seen[preferred] = true
+    end
+    for _, repo in ipairs(repo_list()) do
+        if not seen[repo] then
+            order[#order + 1] = repo; seen[repo] = true
+        end
+    end
+    local last_err
+    for _, repo in ipairs(order) do
+        local body, err = fetch(raw_url(repo, repo_path))
+        if body then return body end
+        last_err = err
+    end
+    return nil, last_err
 end
 
 local function safe_local_path(p)
     -- Manifest paths must stay inside the addon folder.
     if p:find('%.%.') or p:sub(1, 1) == '/' or p:find(':') then return false end
     return p:match('^[%w%._%/-]+$') ~= nil
+end
+
+-- Parse an update.txt manifest body. Returns version, files
+-- (files may be empty); version is nil if unreadable.
+local function parse_manifest(manifest)
+    local remote_version, files = nil, {}
+    for line in manifest:gmatch('[^\r\n]+') do
+        local v = line:match('^version%s+(%S+)$')
+        local repo_path, local_path = line:match('^(%S+)%s+(%S+)$')
+        if v then
+            remote_version = v
+        elseif repo_path and local_path and safe_local_path(local_path)
+            and safe_local_path(repo_path)
+            and local_path:match('%.lua$') and repo_path:match('%.lua$')
+            and not local_path:match('^data/') then
+            files[#files + 1] = { repo = repo_path, local_path = local_path }
+        end
+    end
+    return remote_version, files
 end
 
 local function ensure_parent_dirs(rel)
@@ -206,29 +259,31 @@ local function run_update(manual)
         save_state()
     end
 
-    local manifest, err = fetch(raw_url('update.txt'))
-    if not manifest then
-        if manual then chat(167, 'update check failed (' .. tostring(err) .. '). Will retry next load.') end
-        done(false)
-        return
-    end
-
-    local remote_version, files = nil, {}
-    for line in manifest:gmatch('[^\r\n]+') do
-        local v = line:match('^version%s+(%S+)$')
-        local repo_path, local_path = line:match('^(%S+)%s+(%S+)$')
-        if v then
-            remote_version = v
-        elseif repo_path and local_path and safe_local_path(local_path)
-            and safe_local_path(repo_path)
-            and local_path:match('%.lua$') and repo_path:match('%.lua$')
-            and not local_path:match('^data/') then
-            files[#files + 1] = { repo = repo_path, local_path = local_path }
+    -- Fetch the manifest from every listed repo name and take the
+    -- newest: works before and after a GitHub repo rename, and a
+    -- stale/redirected old name can never shadow a newer release.
+    local remote_version, files, manifest_repo, fetch_err =
+        nil, {}, nil, nil
+    for _, repo in ipairs(repo_list()) do
+        local body, err = fetch(raw_url(repo, 'update.txt'))
+        if body then
+            local v, fl = parse_manifest(body)
+            if v and #fl > 0 and (not remote_version
+                or version_newer(v, remote_version)) then
+                remote_version, files, manifest_repo = v, fl, repo
+            end
+        else
+            fetch_err = err
         end
     end
 
-    if not remote_version or #files == 0 then
-        if manual then chat(167, 'update manifest on GitHub is empty or unreadable.') end
+    if not remote_version then
+        if manual then
+            chat(167, 'update check failed ('
+                .. tostring(fetch_err
+                    or 'manifest empty or unreadable')
+                .. '). Will retry next load.')
+        end
         done(false)
         return
     end
@@ -248,7 +303,8 @@ local function run_update(manual)
     -- until every file arrived and parses.
     local staged = {}
     for _, entry in ipairs(files) do
-        local body, ferr = fetch(raw_url(entry.repo))
+        local body, ferr = fetch_from_repos(entry.repo,
+            manifest_repo)
         if not body or body == '' then
             chat(167, 'update aborted: could not download ' .. entry.repo
                 .. ' (' .. tostring(ferr) .. '). Nothing changed.')
@@ -345,8 +401,9 @@ local function run_update(manual)
     windower.send_command('lua reload ' .. cfg.reload_name)
 end
 
--- cfg: { repo='battlecoach', version=_addon.version,
---        reload_name='battlecoach', prefix='BattleCoach' }
+-- cfg: { repos={'battlecoach', 'vanalogs'}, version=_addon.version,
+--        reload_name='battlecoach', prefix='VanaLogs' }
+-- (cfg.repo = 'name' alone also works for single-repo addons.)
 function updater.init(config)
     cfg = config
     load_state()

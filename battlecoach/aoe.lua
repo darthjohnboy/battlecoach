@@ -1,5 +1,5 @@
 --[[
-AoE visual tracker module for BattleCoach (prototype).
+AoE visual tracker module for VanaLogs (prototype).
 
 Windower does not expose the camera matrix, so this is an APPROXIMATE
 screen projection: it assumes the camera sits behind you, then
@@ -174,7 +174,7 @@ local function start(name, spec, actor_id, target_id, known, secs)
     ensure_label()
 end
 
--- Called from BattleCoach action handler for enemy readying/casting.
+-- Called from VanaLogs action handler for enemy readying/casting.
 function aoe.on_enemy_action(name, category, actor_id, target_id)
     if not aoe.enabled() or not name then return end
     local spec = MOVES[name:lower()]

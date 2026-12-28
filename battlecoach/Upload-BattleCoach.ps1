@@ -1,20 +1,20 @@
 #Requires -Version 3.0
 <#
 .SYNOPSIS
-    Uploads queued BattleCoach fights to the BattleCoach site.
+    Uploads queued VanaLogs fights to the VanaLogs site.
 
 .DESCRIPTION
-    BattleCoach queues fight JSON in data\upload_queue\ at fight end
+    VanaLogs queues fight JSON in data\upload_queue\ at fight end
     (auto-upload, fights 45s+ by default) or on //coach upload, then
     launches start_upload.vbs, which runs this script hidden. This
-    script POSTs each queued fight to BattleCoach's own Google
+    script POSTs each queued fight to VanaLogs's own Google
     Apps Script receiver; the receiver checks your private player
     key server-side and stores the fight for the charts page.
     Sent files move to data\upload_queue\_sent\.
     The last result is written to data\upload_status.txt
     (//coach upload status in game).
 
-    Settings live in BattleCoach's own data\upload_config.json
+    Settings live in VanaLogs's own data\upload_config.json
     (nothing is read from any XIchecklist config - a leftover
     xichecklist_config field is ignored; move the key(s) into
     this file as below and delete that line):
@@ -34,8 +34,8 @@
       key                 legacy single-character alternative to
                           keys: your private player key, used
                           only for the player above
-      url                 the BattleCoach receiver Apps Script
-                          /exec URL John gives you with your key
+      url                 the VanaLogs receiver Apps Script
+                          /exec URL Darthjohnboy gives you with your key
       helper_auto_update  true (default) lets this helper update
                           itself from GitHub (see below); set it
                           to false to opt out and update by hand
@@ -44,8 +44,10 @@
     POST to Google. Keep upload_config.json private.
 
     Self-update: at most once a day, before uploading, this helper
-    checks GitHub (raw file in darthjohnboy/battlecoach) for a
-    newer helper version. A download is only installed if it has
+    checks GitHub (raw file in darthjohnboy/battlecoach, falling
+    back to darthjohnboy/vanalogs after the repo rename - both
+    names are tried and the newest helper wins) for a newer
+    helper version. A download is only installed if it has
     a newer version marker, a sane size, and parses as valid
     PowerShell; the current script is kept beside it as
     Upload-BattleCoach.ps1.bak, then the helper restarts itself
@@ -69,9 +71,14 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.12.6'
-$script:HelperUpdateUrl = 'https://raw.githubusercontent.com/' +
-    'darthjohnboy/battlecoach/main/battlecoach/Upload-BattleCoach.ps1'
+$script:HelperVersion = '1.13.0'
+# Both repo names are tried (legacy first): self-update keeps
+# working before and after the GitHub repo rename
+# battlecoach -> vanalogs, redirect or no redirect.
+$script:HelperUpdateUrls = @(
+    'https://raw.githubusercontent.com/darthjohnboy/battlecoach/main/battlecoach/Upload-BattleCoach.ps1',
+    'https://raw.githubusercontent.com/darthjohnboy/vanalogs/main/battlecoach/Upload-BattleCoach.ps1'
+)
 # Captured at script scope: inside a function $MyInvocation
 # describes the function call, not this file.
 $script:SelfPath = $MyInvocation.MyCommand.Path
@@ -153,52 +160,91 @@ function Test-HelperUpdate([object]$cfg) {
                 [Net.SecurityProtocolType]::Tls12
         } catch { }
 
-        $tmpPath = $selfPath + '.new-' + $PID
-        try {
-            Invoke-WebRequest -Uri $script:HelperUpdateUrl `
-                -UseBasicParsing -TimeoutSec 20 `
-                -Headers @{ 'User-Agent' = 'BattleCoach-helper' } `
-                -OutFile $tmpPath
-        } catch {
-            Write-Host "helper update check failed (offline?): $($_.Exception.Message)"
-            return $false
-        }
-
-        try {
-            # Verify before touching the live script: sane size,
-            # newer version marker, expected content, and it must
-            # parse as PowerShell with zero errors.
-            $size = (Get-Item -LiteralPath $tmpPath).Length
-            if ($size -lt 5120 -or $size -gt 524288) {
-                Write-Host "helper update rejected: odd size $size"
-                return $false
+        # Try every repo name (legacy battlecoach, then vanalogs)
+        # and keep the newest verified helper. A download only
+        # counts if it has a newer version marker, a sane size,
+        # the expected content, and parses as valid PowerShell.
+        $local = [version]$script:HelperVersion
+        $bestTmp = $null
+        $bestRemote = $null
+        $lastErr = $null
+        $candIndex = 0
+        foreach ($updateUrl in $script:HelperUpdateUrls) {
+            $candIndex++
+            $candTmp = $selfPath + '.new-' + $PID + '-' + $candIndex
+            try {
+                Invoke-WebRequest -Uri $updateUrl `
+                    -UseBasicParsing -TimeoutSec 20 `
+                    -Headers @{ 'User-Agent' = 'VanaLogs-helper' } `
+                    -OutFile $candTmp
+            } catch {
+                $lastErr = $_.Exception.Message
+                Remove-Item -LiteralPath $candTmp -Force `
+                    -ErrorAction SilentlyContinue
+                continue
             }
-            $text = Get-Content -LiteralPath $tmpPath -Raw `
-                -Encoding UTF8
-            $m = [regex]::Match($text,
-                '\$script:HelperVersion\s*=\s*''(\d+\.\d+\.\d+)''')
-            if (-not $m.Success) {
-                Write-Host 'helper update rejected: no version marker'
-                return $false
-            }
-            $remote = [version]$m.Groups[1].Value
-            $local = [version]$script:HelperVersion
-            if ($remote -le $local) { return $false }
-            foreach ($needle in @('upload_queue', 'upload_status.txt',
-                                  'helper_auto_update')) {
-                if ($text.IndexOf($needle) -lt 0) {
-                    Write-Host "helper update rejected: missing $needle"
-                    return $false
+            try {
+                $size = (Get-Item -LiteralPath $candTmp).Length
+                if ($size -lt 5120 -or $size -gt 524288) {
+                    Write-Host "helper update rejected: odd size $size"
+                    continue
+                }
+                $text = Get-Content -LiteralPath $candTmp -Raw `
+                    -Encoding UTF8
+                $m = [regex]::Match($text,
+                    '\$script:HelperVersion\s*=\s*''(\d+\.\d+\.\d+)''')
+                if (-not $m.Success) {
+                    Write-Host 'helper update rejected: no version marker'
+                    continue
+                }
+                $remote = [version]$m.Groups[1].Value
+                if ($remote -le $local) { continue }
+                if ($null -ne $bestRemote -and
+                    $remote -le $bestRemote) { continue }
+                $missing = $null
+                foreach ($needle in @('upload_queue',
+                                      'upload_status.txt',
+                                      'helper_auto_update')) {
+                    if ($text.IndexOf($needle) -lt 0) {
+                        $missing = $needle
+                    }
+                }
+                if ($null -ne $missing) {
+                    Write-Host "helper update rejected: missing $missing"
+                    continue
+                }
+                $tokens = $null; $parseErrors = $null
+                [void][System.Management.Automation.Language.Parser]::ParseFile(
+                    $candTmp, [ref]$tokens, [ref]$parseErrors)
+                if ($null -ne $parseErrors -and
+                    $parseErrors.Count -gt 0) {
+                    Write-Host "helper update rejected: $($parseErrors[0].Message)"
+                    continue
+                }
+                if ($null -ne $bestTmp) {
+                    Remove-Item -LiteralPath $bestTmp -Force `
+                        -ErrorAction SilentlyContinue
+                }
+                $bestTmp = $candTmp
+                $bestRemote = $remote
+                $candTmp = $null
+            } finally {
+                if ($null -ne $candTmp) {
+                    Remove-Item -LiteralPath $candTmp -Force `
+                        -ErrorAction SilentlyContinue
                 }
             }
-            $tokens = $null; $parseErrors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile(
-                $tmpPath, [ref]$tokens, [ref]$parseErrors)
-            if ($null -ne $parseErrors -and $parseErrors.Count -gt 0) {
-                Write-Host "helper update rejected: $($parseErrors[0].Message)"
-                return $false
+        }
+        if ($null -eq $bestTmp) {
+            if ($null -ne $lastErr) {
+                Write-Host "helper update check failed (offline?): $lastErr"
             }
+            return $false
+        }
+        $tmpPath = $bestTmp
+        $remote = $bestRemote
 
+        try {
             if ($DryRun) {
                 Write-Host "helper update available: $local -> $remote (DryRun, not installed)"
                 return $false
@@ -293,8 +339,8 @@ try {
         Write-Host ('note: xichecklist_config in upload_config.json ' +
             'is no longer read - move your key(s) into "keys" ' +
             '({"CharacterName": "your key"}, one entry per ' +
-            'character), set "url" to the new BattleCoach ' +
-            'receiver url John gives you, and remove the ' +
+            'character), set "url" to the new VanaLogs ' +
+            'receiver url Darthjohnboy gives you, and remove the ' +
             'xichecklist_config line')
     }
     # A usable key is present, non-blank and not a placeholder
@@ -346,7 +392,7 @@ try {
           $player -eq 'YourCharacterName'))) {
         Write-Status ('upload not configured: set player, ' +
             '"keys": {"CharacterName": "your key"} and url ' +
-            '(the BattleCoach receiver url John gives you) ' +
+            '(the VanaLogs receiver url Darthjohnboy gives you) ' +
             'in data\upload_config.json')
         exit 1
     }
@@ -425,7 +471,7 @@ try {
     }
     if ($DryRun) { exit 0 }
     if ($failed -eq 0) {
-        Write-Status ("uploaded $sent fight(s) to BattleCoach" +
+        Write-Status ("uploaded $sent fight(s) to VanaLogs" +
             $(if ($whoList.Count) { " (for " + ($whoList -join ', ') + ")" } else { '' }))
     } else {
         Write-Status "uploaded $sent, failed $failed - $lastError"

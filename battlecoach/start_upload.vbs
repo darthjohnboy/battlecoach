@@ -1,4 +1,4 @@
-' BattleCoach auto-upload launcher: runs Upload-BattleCoach.ps1 hidden.
+' VanaLogs auto-upload launcher: runs Upload-BattleCoach.ps1 hidden.
 ' Launched by the addon at fight end / on //coach upload. No window,
 ' no focus steal; result lands in data\upload_status.txt.
 Dim shell, fso, dir

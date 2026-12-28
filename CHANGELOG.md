@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.13.0
+
+- **Renamed: BattleCoach is now VanaLogs** - "Battle logs and
+  coaching for Final Fantasy XI". Display name only: the panel
+  title, chat prefix, report header, graph page and docs now
+  say VanaLogs. Nothing you have set up changes - the addon
+  folder, file names, settings and `data/upload_config.json`
+  keep the legacy `battlecoach` name (`//lua load battlecoach`
+  as before), and `//coach` / `//blog` work exactly as they
+  did. New `//vana` alias for the same commands.
+- Auto-update is rename-proof: the addon checks both GitHub
+  repo names (`darthjohnboy/battlecoach` and
+  `darthjohnboy/vanalogs`) and takes the newest version, and
+  the upload helper (now v1.13.0) does the same for its own
+  self-update - so updates keep working before and after the
+  repo itself is renamed, redirect or no redirect.
+
 ## 1.12.9
 
 - Long EP session memory fix (Lua memory error spam):
@@ -72,9 +89,9 @@
   one entry per character that uploads from this PC, multibox
   included; the old single `player` + `key` pair still works
   for one character), and `url` is the BattleCoach receiver
-  URL John gives you. If your config still has an
+  URL Darthjohnboy gives you. If your config still has an
   `xichecklist_config` line: move your key(s) into `keys`, set
-  `url` to the new receiver URL John gives you, and remove
+  `url` to the new receiver URL Darthjohnboy gives you, and remove
   the `xichecklist_config` line - the addon shows these exact
   steps in game once per load (with auto-upload on) until the
   config is complete, and the helper says the same in its
@@ -167,11 +184,11 @@
   on) listed with the other feature toggles.
 - Privacy note in the README and on the site (About / Privacy,
   footer, charts): uploaded logs are public and show the whole
-  party (names/jobs/damage), removal requests go to John
-  (Darthjohnboy), delete admins are John + Stoutheart, removal
+  party (names/jobs/damage), removal requests go to Darthjohnboy
+  (Darthjohnboy), delete admins are Darthjohnboy + Stoutheart, removal
   within 7 days, and there is no switch that hides you from
   someone else's log.
-- Difficulty auto-detect (John was right - it IS stated on
+- Difficulty auto-detect (Darthjohnboy was right - it IS stated on
   entry): the exact "Current difficulty level: Very difficult."
   chat line, the Walk of Echoes "Entering ...: Very Easy." line,
   and the 0x005C entry packet now tag HTMB fights automatically
@@ -227,7 +244,7 @@ Beta-hardening release: the P0 fixes from the pre-beta audit.
   placeholder player/url/key, the addon says so in game once
   per load with the exact fix instead of silently queueing
   fights that can never send.
-- Receiver (needs John's Apps Script redeploy): uploads are
+- Receiver (needs Darthjohnboy's Apps Script redeploy): uploads are
   validated strictly - malformed fights are rejected, not
   silently coerced; 30 accepted uploads per player per day;
   repeated bad-key attempts lock that player out for a while;
@@ -246,7 +263,7 @@ Beta-hardening release: the P0 fixes from the pre-beta audit.
   check the site in 5 steps.
 - README onboarding at the top (download, install, key,
   config, defaults) and UPLOAD_SETUP split into the beta-user
-  path vs John's receiver surgery.
+  path vs Darthjohnboy's receiver surgery.
 
 ## 1.10.8
 

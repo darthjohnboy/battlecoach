@@ -1,4 +1,4 @@
--- BattleCoach graph module v1.12.9
+-- VanaLogs graph module v1.13.0
 -- FFLogs-style party DPS report, no CDN. Tables render in Lua;
 -- chart/timeline data loads ONCE from fight_<character>.json
 -- beside the HTML (v1.12.4: buckets used to be stored 3x - in
@@ -491,7 +491,7 @@ function graph.html(f, json_name)
 
     local tpl = [==[<!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<title>BattleCoach - __TITLE__</title>
+<title>VanaLogs - __TITLE__</title>
 <style>
 body{background:#111;color:#ddd;font-family:Segoe UI,Arial,sans-serif;margin:0}
 header{background:#0d2133;padding:14px 20px}
@@ -521,7 +521,7 @@ tr.total td{font-weight:bold;border-top:2px solid #444}
 footer{color:#666;font-size:12px;padding:12px 20px}
 </style></head><body>
 <header><h1>__TITLE__</h1>
-<div class="sub">__MINS__ &middot; BattleCoach party parse</div>
+<div class="sub">__MINS__ &middot; VanaLogs party parse</div>
 </header>
 <nav id="tabs">
 <button data-t="dealt" class="on">Damage Done</button>
@@ -557,7 +557,7 @@ footer{color:#666;font-size:12px;padding:12px 20px}
 <input type="file" id="cmpfile" accept=".json,application/json">
 <div id="cmpout"></div></div>
 </main>
-<footer>because right now, Mr might be better than you &middot;
+<footer>Battle logs and coaching for Final Fantasy XI &middot;
 Graph = 10s rolling DPS per second bucket. Click legend names to
 toggle lines. Active = seconds dealing/healing damage.</footer>
 <script>
@@ -730,7 +730,7 @@ draw();
     return tpl
 end
 
--- Fight JSON for the BattleCoach site charts page.
+-- Fight JSON for the VanaLogs site charts page.
 function graph.json(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local function buckets(b)

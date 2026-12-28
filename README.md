@@ -1,10 +1,18 @@
-# BattleCoach
+# VanaLogs
 
-because right now, Mr might be better than you
+Battle logs and coaching for Final Fantasy XI
+
+Formerly BattleCoach (renamed in v1.13.0). The addon folder,
+file names and config keep the legacy `battlecoach` name
+(`Windower/addons/battlecoach/`, `//lua load battlecoach`,
+`data/upload_config.json`) so existing installs, settings
+and keys carry over untouched - only the display name
+changed. `//coach` and `//blog` still work, and `//vana`
+is a new alias for the same commands.
 
 Your fight, logged. Your mistakes, itemized.
 
-BattleCoach watches a fight as it happens and tells you what to
+VanaLogs watches a fight as it happens and tells you what to
 change next pull — based only on what it actually saw.
 
 ## Get started (closed beta)
@@ -19,7 +27,7 @@ starts.
    (`signup.html`): character name, server (Quetzalcoatl
    pre-filled), optional contact, and agreement that uploaded
    logs are public and show the whole party. There's no
-   instant key — John approves each request (and can reject
+   instant key — Darthjohnboy approves each request (and can reject
    it; pending requests expire after 30 days). Save the
    one-time retrieval code shown when you submit; once
    approved, return with your character name + code to reveal
@@ -28,9 +36,9 @@ starts.
    authorizes uploads as your character; it cannot delete
    logs. Never share it, your retrieval code, or post either
    anywhere.
-2. **Download** BattleCoach from GitHub:
+2. **Download** VanaLogs from GitHub:
    <https://github.com/darthjohnboy/battlecoach>
-   (Code -> Download ZIP, or the beta zip John hands you).
+   (Code -> Download ZIP, or the beta zip Darthjohnboy hands you).
 3. **Install:** put the `battlecoach` folder in
    `Windower/addons/`, so the Lua files sit directly in
    `Windower/addons/battlecoach/` — not nested in a second
@@ -45,10 +53,10 @@ starts.
    character name, put your upload key in the `keys` map
    under your character name (`"keys": {"YourName": "..."}` —
    add one entry per alt that uploads from this PC), and set
-   `url` to the BattleCoach receiver URL (the config download
+   `url` to the VanaLogs receiver URL (the config download
    at key reveal has your key and the URL pre-filled). The old
    single `player` + `key` pair still works for a
-   one-character setup. BattleCoach reads only its own config
+   one-character setup. VanaLogs reads only its own config
    file — if yours still has an `xichecklist_config` line from
    before v1.12.6, move the key(s) into `keys`, set `url` to
    the new receiver URL from the signup config download, and
@@ -155,6 +163,8 @@ The full report and timeline are also saved to
 
 ## Commands
 
+`//vana` and `//blog` work everywhere `//coach` does below.
+
 | Command | What it does |
 | --- | --- |
 | `//coach` | Toggle the panel |
@@ -169,7 +179,7 @@ The full report and timeline are also saved to
 | `//coach aoe cal fov\|pitch\|cam\|rot <v>` | Calibrate ring projection |
 | `//coach phase <label>` | Drop a phase marker (Aminon %) |
 | `//coach graph` / `graph open` | Export FFLogs-style party DPS HTML (open tries browser) |
-| `//coach upload` | Upload last fight to the BattleCoach site now |
+| `//coach upload` | Upload last fight to the VanaLogs site now |
 | `//coach upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//coach category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
 | `//coach diff <ve\|e\|n\|d\|vd\|off>` | HTMB/Ambuscade difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
@@ -267,13 +277,13 @@ in `Windower/addons/battlecoach/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load battlecoach`.
 
-Version 1.12.9. Author: Bruno.
+Version 1.13.0. Author: Bruno.
 
-## Auto-upload to the BattleCoach site
+## Auto-upload to the VanaLogs site
 
 With auto-upload turned on (`//coach upload auto on`; it is
 off on a fresh install until your key is configured), important
-fights upload themselves to the BattleCoach site charts
+fights upload themselves to the VanaLogs site charts
 page when they end, so Aminon kills are just there to graph and
 compare - no file hunting. Auto-upload needs the fight to last
 at least 45 seconds; shorter fights stay local unless you force
@@ -306,9 +316,9 @@ target) and grouping by target, date or category.
 
 How it works: the addon queues the fight in
 `data/upload_queue/` and launches a hidden helper
-(`Upload-BattleCoach.ps1`), which sends it to BattleCoach's
+(`Upload-BattleCoach.ps1`), which sends it to VanaLogs's
 own receiver (the `url` in your config). Your private player
-key is read on your PC from BattleCoach's own
+key is read on your PC from VanaLogs's own
 `data/upload_config.json` - per character from the `keys`
 map, so multibox alts each upload under their own name/key -
 and checked by the receiver before anything is stored.
@@ -323,8 +333,11 @@ not grow forever - queued fights are never pruned.
 
 ## Auto-update
 
-BattleCoach updates itself from GitHub
-(`darthjohnboy/battlecoach`): a daily check runs about 15 seconds
+VanaLogs updates itself from GitHub
+(`darthjohnboy/battlecoach`, falling back to
+`darthjohnboy/vanalogs` after the repo rename - both names are
+checked and the newest version wins): a daily check runs about
+15 seconds
 after load, and `//coach update` checks right away
 (`//coach update auto off` stops the daily check). Your
 settings, upload config/key and fight data are never touched.
@@ -359,12 +372,12 @@ in-game switch that hides you from someone else's log - the
 addon records the whole party, and only the uploader controls
 whether it goes up.
 
-Want a log that involves you removed? Ask John (Darthjohnboy)
+Want a log that involves you removed? Ask Darthjohnboy
 in game, on Discord or on FFXIAH, with the target and roughly
-when it happened. John and Stoutheart are the delete admins -
+when it happened. Darthjohnboy and Stoutheart are the delete admins -
 they can delete any log - and removal requests are handled
 within 7 days. Your own upload key can't delete logs (that's
-deliberate, so a leaked key can't wipe the board); ask John.
+deliberate, so a leaked key can't wipe the board); ask Darthjohnboy.
 
 ## Credits
 

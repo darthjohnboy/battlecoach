@@ -1,5 +1,6 @@
 --[[
-BattleCoach v1.12.9
+VanaLogs v1.13.0 (formerly BattleCoach)
+Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
 
@@ -14,7 +15,7 @@ Commands:
   //coach live on|off  live mid-fight alerts (default on)
   //coach aoe [on|off|demo|ring N|cone N|clear|cal ...]
   //coach graph [export|open]  FFLogs-style party DPS HTML
-  //coach upload [now]  upload last fight to the BattleCoach site
+  //coach upload [now]  upload last fight to the VanaLogs site
   //coach upload auto on|off  auto-upload at fight end (default off; needs upload_config.json)
   //coach upload status  last upload result + prune state
   //coach upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
@@ -29,12 +30,15 @@ Commands:
   //coach feature <name> on|off|list  feature toggles (default all on)
   //coach font <8-20>  panel font size (saved, resizes panel)
   //coach help
+
+//vana and //blog are aliases for //coach (every command
+above works with any of the three).
 ]]
 
-_addon.name = 'BattleCoach'
+_addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.12.9'
-_addon.commands = {'battlecoach', 'coach', 'blog'}
+_addon.version = '1.13.0'
+_addon.commands = {'battlecoach', 'coach', 'blog', 'vana'}
 
 local res = require('resources')
 local texts = require('texts')
@@ -192,7 +196,7 @@ end
 settings.font_size = math.max(8, math.min(20,
     math.floor(tonumber(settings.font_size) or 12)))
 local box = texts.new('${body}', settings)
-box.body = 'BattleCoach'
+box.body = 'VanaLogs'
 
 -- 188/189 are the weapon-skill miss/no-effect messages; 324 is
 -- an ABILITY miss (see JA_MSG below), not a WS miss.
@@ -292,7 +296,7 @@ end
 F = new_fight()
 
 local function chat(msg)
-    windower.add_to_chat(207, 'BattleCoach: ' .. msg)
+    windower.add_to_chat(207, 'VanaLogs: ' .. msg)
 end
 
 -- Live-fight snapshot: an auto-update reload (or any reload) mid-
@@ -544,7 +548,7 @@ local function live_alert(key, msg, cooldown)
     end
     alert_at[key] = now
     flash_text, flash_until = msg, now + 4
-    windower.add_to_chat(123, '>> BattleCoach LIVE: ' .. msg)
+    windower.add_to_chat(123, '>> VanaLogs LIVE: ' .. msg)
     log_event('LIVE: ' .. msg)
 end
 
@@ -2532,7 +2536,7 @@ local function report_lines(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
     local lines = {}
     lines[#lines + 1] = string.format(
-        '=== BattleCoach report: %s%s, %ds ===',
+        '=== VanaLogs report: %s%s, %ds ===',
         f.target_name or 'fight',
         f.difficulty and (' [' .. f.difficulty .. ' - ' ..
             (difficulty_label(f.difficulty) or '') .. ']') or '',
@@ -2758,14 +2762,14 @@ local function save_graph(f)
         'data/graph_' .. tag .. '.html'
 end
 
--- v1.5 auto-upload to the BattleCoach site. Lua never touches
+-- v1.5 auto-upload to the VanaLogs site. Lua never touches
 -- the network (an Apps Script cold start would freeze the
 -- client); it queues fight.json in data/upload_queue/ and
 -- launches start_upload.vbs, which runs Upload-BattleCoach.ps1
 -- hidden. The helper reads the private per-character keys and
--- the receiver url from BattleCoach's own
+-- the receiver url from VanaLogs's own
 -- data/upload_config.json on this PC only and POSTs to the
--- BattleCoach Apps Script receiver, which checks the key
+-- VanaLogs Apps Script receiver, which checks the key
 -- server-side. The key never leaves the PC except to Google.
 -- v1.12.6: fully decoupled from XIchecklist - the old
 -- xichecklist_config pointer is no longer read anywhere.
@@ -2815,9 +2819,9 @@ end
 -- fights the helper can never send. Loose JSON field scan only;
 -- key values are never printed or stored.
 local upload_notice_shown = false
--- BattleCoach's own config only (v1.12.6 decouple):
--- data/upload_config.json carries "url" (the BattleCoach
--- receiver URL John gives you), "player" (fallback name for
+-- VanaLogs's own config only (v1.12.6 decouple):
+-- data/upload_config.json carries "url" (the VanaLogs
+-- receiver URL Darthjohnboy gives you), "player" (fallback name for
 -- old unstamped fights) and per-character keys in a "keys"
 -- map: {"CharacterName": "key", ...} - one entry per
 -- character that uploads from this PC (multibox included).
@@ -2879,12 +2883,12 @@ local function maybe_upload_notice()
     if why == 'legacy' then
         chat('upload not configured: xichecklist_config in ' ..
             'data/upload_config.json is no longer read ' ..
-            '(BattleCoach has its own config now). Fix: ' ..
+            '(VanaLogs has its own config now). Fix: ' ..
             '1) move your key(s) into that file as "keys": ' ..
             '{"' .. me .. '": "your key"} - one entry per ' ..
             'character that uploads from this PC; ' ..
-            '2) set "url" to the new BattleCoach receiver ' ..
-            'url John gives you; ' ..
+            '2) set "url" to the new VanaLogs receiver ' ..
+            'url Darthjohnboy gives you; ' ..
             '3) remove the xichecklist_config line. ' ..
             'Then //coach upload. Or //coach upload auto off.')
     else
@@ -2893,10 +2897,10 @@ local function maybe_upload_notice()
             'Fix: copy upload_config.example.json to ' ..
             'data/upload_config.json, then set "player" to ' ..
             'your character, "keys": {"' .. me .. '": ' ..
-            '"the key John issued you"} (add an entry per ' ..
+            '"the key Darthjohnboy issued you"} (add an entry per ' ..
             'alt that uploads from this PC; the old single ' ..
             '"key" field also works for one character), and ' ..
-            '"url" to the BattleCoach receiver url John ' ..
+            '"url" to the VanaLogs receiver url Darthjohnboy ' ..
             'gives you. Or //coach upload auto off.')
     end
 end
@@ -4608,7 +4612,7 @@ local function fight_lines(f, state, state_color)
     local acc = swings > 0 and string.format('%.0f%%', pct(f.melee_hit, swings)) or '--'
     local avg_tp = #f.ws > 0 and string.format('%.0f', f.ws_tp_sum / #f.ws) or '--'
     local lines = {}
-    lines[#lines + 1] = C.title .. '== BattleCoach ==' .. C.white ..
+    lines[#lines + 1] = C.title .. '== VanaLogs ==' .. C.white ..
         '  ' .. state_color .. '[' .. state .. ']' .. C.white ..
         '  ' .. string.format('%d:%02d', math.floor(dur/60), dur%60)
     lines[#lines + 1] = C.dim .. 'vs ' .. C.white ..
@@ -4753,7 +4757,7 @@ local function render()
         lines = fight_lines(last_fight, 'DONE', C.done)
     else
         lines = {
-            C.title .. '== BattleCoach ==' .. C.white .. '  ' ..
+            C.title .. '== VanaLogs ==' .. C.white .. '  ' ..
                 C.idle .. '[IDLE]' .. C.white,
             'Waiting for a fight.',
             'Logging starts on first damage.' ..
@@ -4926,7 +4930,7 @@ windower.register_event('unload', function()
 end)
 
 local function help()
-    chat('commands: //coach toggle on|off report log [n] ' ..
+    chat('commands (//coach, //blog or //vana): toggle on|off report log [n] ' ..
         'start stop reset auto on|off live on|off aoe graph ' ..
         'upload [now|auto on|off|status] category <name|auto|list> ' ..
         'diff <ve|e|n|d|vd|off> ' ..
@@ -5224,8 +5228,12 @@ windower.register_event('addon command', function(...)
 end)
 
 -- GitHub auto-update: daily check ~15s after load (see updater.lua).
-updater_mod.init{repo = 'battlecoach', version = _addon.version,
-    reload_name = 'battlecoach', prefix = 'BattleCoach'}
+-- repos: try the legacy repo name first, then the renamed
+-- one, so auto-update works before AND after the GitHub
+-- repo rename (battlecoach -> vanalogs).
+updater_mod.init{repos = {'battlecoach', 'vanalogs'},
+    version = _addon.version,
+    reload_name = 'battlecoach', prefix = 'VanaLogs'}
 
 prune_sent() -- on load: clear old uploaded fights
 maybe_upload_notice() -- existing users: auto on, no key = tell them
