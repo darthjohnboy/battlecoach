@@ -71,7 +71,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.13.5'
+$script:HelperVersion = '1.13.6'
 # Both repo names are tried (legacy first): self-update keeps
 # working before and after the GitHub repo rename
 # battlecoach -> vanalogs, redirect or no redirect.

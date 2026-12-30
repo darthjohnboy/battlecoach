@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.5 (formerly BattleCoach)
+VanaLogs v1.13.6 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -37,7 +37,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.5'
+_addon.version = '1.13.6'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -2918,6 +2918,47 @@ local function save_graph(f)
     if ok4 and jfile and graph_mod.json then
         pcall(function() jfile:write(graph_mod.fight_json(f)) end)
     end
+    -- v1.13.6: archive important fights so a missed auto-upload
+    -- (toggle off, under gate, broken config) is recoverable by
+    -- copying the file into data/upload_queue/ instead of being
+    -- overwritten by the next boss. Newest 30 kept.
+    if f and f.important and graph_mod.json then
+        pcall(function()
+            local base = windower.addon_path or 'addons/vanalogs/'
+            if windower.create_dir then
+                windower.create_dir(base .. 'data')
+                windower.create_dir(base .. 'data/fight_archive')
+            end
+            local who = (self_character_name() or 'unknown')
+                :gsub('[^%w]+', '_')
+            local target = (f.target_name or 'Fight')
+                :gsub('[^%w]+', '_')
+            local name = string.format('fight_%d_%s_%s.json',
+                f.start or os.time(), who, target)
+            local fh = io.open(base .. 'data/fight_archive/'
+                .. name, 'w')
+            if fh then
+                fh:write(graph_mod.fight_json(f)); fh:close()
+            end
+            if windower.get_dir then
+                local list = windower.get_dir(
+                    base .. 'data/fight_archive') or {}
+                local names = {}
+                for k, v in pairs(list) do
+                    local n = type(v) == 'string' and v
+                        or (type(k) == 'string' and k or '')
+                    if n:match('^fight_%d+_.*%.json$') then
+                        names[#names + 1] = n
+                    end
+                end
+                table.sort(names)
+                while #names > 30 do
+                    os.remove(base .. 'data/fight_archive/'
+                        .. table.remove(names, 1))
+                end
+            end
+        end)
+    end
     local ok2, file = pcall(files.new,
         'data/graph_' .. tag .. '.html', true)
     if not ok2 or not file then return nil end
@@ -2985,7 +3026,7 @@ end
 -- per load, with the exact fix, instead of silently queueing
 -- fights the helper can never send. Loose JSON field scan only;
 -- key values are never printed or stored.
-local upload_notice_shown = false
+local upload_notice = {} -- .config / .auto_off shown flags
 -- VanaLogs's own config only (v1.12.6 decouple):
 -- data/upload_config.json carries "url" (the VanaLogs
 -- receiver URL Darthjohnboy gives you), "player" (fallback name for
@@ -3040,24 +3081,28 @@ local function upload_configured()
     return false, legacy and 'legacy' or 'missing'
 end
 local function maybe_upload_notice()
-    if upload_notice_shown then return end
     if not settings.upload_auto then
+        if upload_notice.auto_off then return end
         -- Sanity: a working standalone config but auto-upload
         -- off on an existing install usually means the toggle
         -- was lost in a settings migration, not a choice to
         -- stop uploading. Say so once; never flip it ourselves
         -- (uploads stay opt-in).
-        if had_saved_settings and upload_configured() then
-            upload_notice_shown = true
-            chat('upload is configured but auto-upload is OFF ' ..
+        -- v1.13.6: warn even if the config is also broken; gating
+        -- this on upload_configured() meant a lost toggle + lost
+        -- config together stayed silent through a whole Sortie run.
+        if had_saved_settings then
+            upload_notice.auto_off = true
+            chat('auto-upload is OFF ' ..
                 'for this character - fights will not upload. ' ..
                 '//vana upload auto on to resume.')
         end
         return
     end
+    if upload_notice.config then return end
     local ok, why = upload_configured()
     if ok then return end
-    upload_notice_shown = true
+    upload_notice.config = true
     local me = self_character_name() or 'YourCharacterName'
     if why == 'legacy' then
         chat('upload not configured: xichecklist_config in ' ..
@@ -3209,7 +3254,14 @@ local function end_fight(reason)
     save_report(F)
     save_graph(F)
     local up_ok, up_msg = queue_upload(F, false)
-    if up_ok then chat(up_msg) end
+    if up_ok then
+        chat(up_msg)
+    elseif F.important then
+        -- v1.13.6: never silently drop a boss/arena fight. Six of
+        -- eight Sortie bosses vanished this way (auto-upload off,
+        -- no message, last_fight overwritten by the next boss).
+        chat('NOT uploaded: ' .. tostring(up_msg))
+    end
     if settings.auto_report then
         for _, line in ipairs(report_lines(F)) do chat(line) end
     else

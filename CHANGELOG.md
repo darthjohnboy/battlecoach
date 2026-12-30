@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.13.6
+
+- **No more silent boss loss.** Six of eight Sortie bosses never
+  queued because auto-upload was off for the character (per-
+  character setting overriding the global on), and nothing said
+  so: fight end only chatted on success, and the auto-off warning
+  was suppressed while the upload config was also broken. Now an
+  important fight that does not queue says `NOT uploaded: <why>`
+  at fight end, the auto-off warning fires regardless of config
+  state, and important fights are archived to
+  `data/fight_archive/` (newest 30) so a missed upload can be
+  recovered by copying the file into `data/upload_queue/`.
+
 ## 1.13.5
 
 - **Phantom-fight fix.** An unclaimed boss casting a self-buff
