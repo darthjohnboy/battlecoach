@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.13.8
+
+- **AoE enemy moves condense to one timeline line.** One action
+  packet hits every friendly, so an AoE like Havoc Spiral logged
+  the same mechanic event per hit and flooded the timeline.
+  Same mob + move within 2 seconds now merges into a single
+  event: damage summed, hit count kept (`hits`), shown on the
+  site as "uses Havoc Spiral ×6 hits". The site condenses
+  older uploads the same way, so existing logs clean up too.
+
 ## 1.13.7
 
 - **Queued fights auto-start the upload helper again.** The

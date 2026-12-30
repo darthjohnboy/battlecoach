@@ -88,7 +88,7 @@ choice is saved.
 - Who the mob is looking at, and how often hate flips
 - Deaths, time spent under 30% HP, time sat at 3000 TP
 - Boss HP% timeline overlaid on the DPS graph
-- Mechanic timeline: enemy ready/cast/use, self-buffs, debuffs landing, hate flips
+- Mechanic timeline: enemy ready/cast/use, self-buffs, debuffs landing, hate flips (AoE moves condensed to one line, damage summed, ×N hits)
 - Party buff AND debuff uptime by player
 - Skillchain damage separate from personal DPS: party Skillchain total + SC closed per player (amount x count) + skillchain timeline events. Personal dealt/DPS never includes skillchains - unlike parsers that fold SC into the closer, closing a big chain doesn't inflate your DPS, and the party total still reconciles (personal + SC)
 - WS efficiency: personal WS damage per 1000 TP, held-TP count, intervals (skillchain damage shown separately, never added in)

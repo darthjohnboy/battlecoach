@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.7 (formerly BattleCoach)
+VanaLogs v1.13.8 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -38,7 +38,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.7'
+_addon.version = '1.13.8'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -1913,6 +1913,24 @@ local function graph_event(kind, who, detail, amt, tp)
         return
     end
     if not F.active then return end
+    -- v1.13.8: condense AoE enemy moves - one action packet
+    -- hits every friendly, logging the same mechanic per hit
+    -- (Havoc Spiral x6). Merge into the previous event when
+    -- same who+move within 2s: amount summed, hits counted,
+    -- "casts X on Y" target dropped once merged.
+    if kind == 'mechanic' then
+        local last = F.graph_events[#F.graph_events]
+        local base = (detail or ''):gsub(' on .+$', '')
+        if last and last.kind == 'mechanic'
+           and last.who == (who or '')
+           and (last.detail or ''):gsub(' on .+$', '') == base
+           and math.abs(os.time() - F.start - last.at) <= 2 then
+            last.amt = (last.amt or 0) + (amt or 0)
+            last.hits = (last.hits or 1) + 1
+            last.detail = base
+            return last
+        end
+    end
     local ev = {
         at = math.max(0, os.time() - F.start), kind = kind,
         who = who or '', detail = detail or '', amt = amt or 0,
