@@ -250,7 +250,7 @@ Each analysis feature can be turned off on its own
 - `mechanics` - mechanic timeline events
 - `bestkill` - Compare best kill on the charts site
 - `partyuptime` - party buff/debuff uptime sampling
-- `wseff` - WS efficiency (panel/report/WS tab)
+- `wseff` - WS efficiency (panel/report, your WS only)
 - `deathrecap` - last-15s death recap
 - `parse` - Parse stats per player (accuracy/crit, multi-attack,
   per-ability WS/JA/spell, enfeeble land/resist, defense);
