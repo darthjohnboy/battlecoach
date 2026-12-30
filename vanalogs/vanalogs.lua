@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.6 (formerly BattleCoach)
+VanaLogs v1.13.7 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -16,6 +16,7 @@ Commands:
   //vana aoe [on|off|demo|ring N|cone N|clear|cal ...]
   //vana graph [export|open]  FFLogs-style party DPS HTML
   //vana upload [now]  upload last fight to the VanaLogs site
+  //vana upload flush  send already-queued fights (no re-queue)
   //vana upload auto on|off  auto-upload at fight end (default off; needs upload_config.json)
   //vana upload status  last upload result + prune state
   //vana upload prune [days|off]  auto-delete uploaded (_sent) fights older than days (default 5, 0/off = keep)
@@ -37,7 +38,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.6'
+_addon.version = '1.13.7'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -3129,6 +3130,53 @@ local function maybe_upload_notice()
     end
 end
 
+-- v1.13.7: one launcher for every path that can start the
+-- (Hung off upload_notice: the main chunk is at Lua's
+-- 200-local limit, so no new top-level local here.)
+-- helper. Before this, only queue_upload launched it, so fights
+-- already sitting in upload_queue/ (recovered from the archive,
+-- queued while auto-upload was off, or left by a failed run)
+-- never auto-started: turning auto-upload on, reloading the
+-- addon, and //vana upload status all left them stranded until
+-- the next fight queued or start_upload.vbs was run by hand.
+function upload_notice.launch()
+    if not windower.execute then return false end
+    local base = windower.addon_path or 'addons/vanalogs/'
+    local launcher = (base:gsub('/', '\\')) .. 'start_upload.vbs'
+    local ok = pcall(windower.execute, launcher)
+    if not ok then
+        ok = pcall(windower.execute, launcher, {})
+    end
+    return ok and true or false
+end
+function upload_notice.queued()
+    local base = windower.addon_path or 'addons/vanalogs/'
+    if not windower.get_dir then return 0 end
+    local ok, list = pcall(windower.get_dir,
+        base .. 'data/upload_queue/')
+    if not ok or type(list) ~= 'table' then return 0 end
+    local n = 0
+    for k, v in pairs(list) do
+        local name = type(v) == 'string' and v
+            or (type(k) == 'string' and k or nil)
+        if name then
+            name = name:match('([^/\\]+)$') or name
+            if name:match('^fight_.*%.json$') then n = n + 1 end
+        end
+    end
+    return n
+end
+-- Start the helper iff fights are already queued. Returns
+-- launched, count. Config gate: with no usable config the
+-- helper can only write a failure status, and
+-- maybe_upload_notice already tells the user the fix.
+function upload_notice.flush()
+    local n = upload_notice.queued()
+    if n == 0 then return false, 0 end
+    if not upload_configured() then return false, n end
+    return upload_notice.launch(), n
+end
+
 local function queue_upload(f, force)
     prune_sent()
     if not force then maybe_upload_notice() end
@@ -3184,14 +3232,7 @@ local function queue_upload(f, force)
     if not fh then return false, 'could not write upload queue' end
     fh:write(graph_mod.fight_json(f))
     fh:close()
-    local launched = false
-    if windower.execute then
-        local launcher = (base:gsub('/', '\\')) .. 'start_upload.vbs'
-        launched = pcall(windower.execute, launcher)
-        if not launched then
-            launched = pcall(windower.execute, launcher, {})
-        end
-    end
+    local launched = upload_notice.launch()
     if launched then
         return true, 'upload queued [' .. (f.category or 'Other') ..
             ((f.category == 'High Tier BF' or f.category == 'Ambuscade')
@@ -5183,7 +5224,7 @@ end)
 local function help()
     chat('commands (//vana, //coach or //blog): toggle on|off report log [n] ' ..
         'start stop reset auto on|off live on|off aoe graph ' ..
-        'upload [now|auto on|off|status] category <name|auto|list> ' ..
+        'upload [now|flush|auto on|off|status] category <name|auto|list> ' ..
         'diff <ve|e|n|d|vd|off> ' ..
         'ep start|stop|status skin [xi|plain] ' ..
         'feature <name> on|off|list font <8-20> ' ..
@@ -5303,6 +5344,30 @@ windower.register_event('addon command', function(...)
                 ' (important boss/arena fights only; ' ..
                 '//vana upload forces any fight)')
             maybe_upload_notice()
+            if settings.upload_auto then
+                local launched, n = upload_notice.flush()
+                if launched then
+                    chat('upload helper started for ' .. n ..
+                        ' queued fight(s)')
+                end
+            end
+        elseif sub == 'flush' then
+            local launched, n = upload_notice.flush()
+            if n == 0 then
+                chat('upload queue empty - nothing to flush')
+            elseif launched then
+                chat('upload helper started for ' .. n ..
+                    ' queued fight(s); //vana upload status ' ..
+                    'for the result')
+            elseif not upload_configured() then
+                maybe_upload_notice()
+                chat(n .. ' fight(s) queued but upload is ' ..
+                    'not configured - helper not started')
+            else
+                chat('helper not launched for ' .. n ..
+                    ' queued fight(s) - run start_upload.vbs ' ..
+                    'in the vanalogs folder')
+            end
         elseif sub == 'status' then
             chat('upload: ' .. upload_status())
         elseif sub == 'prune' then
@@ -5479,10 +5544,11 @@ windower.register_event('addon command', function(...)
 end)
 
 -- GitHub auto-update: daily check ~15s after load (see updater.lua).
--- repos: try the legacy repo name first, then the renamed
--- one, so auto-update works before AND after the GitHub
--- repo rename (battlecoach -> vanalogs).
-updater_mod.init{repos = {'battlecoach', 'vanalogs'},
+-- repos: current addon repo first, legacy name second (its
+-- GitHub redirect still resolves). NOTE: 'vanalogs' is the
+-- SITE repo now - it has no addon files, so it must not be
+-- in this list (v1.13.7).
+updater_mod.init{repos = {'vanalogs-addon', 'battlecoach'},
     version = _addon.version,
     reload_name = 'vanalogs', prefix = 'VanaLogs'}
 
@@ -5500,6 +5566,17 @@ if _VANALOGS_CONFIG_RESTORED then
         'is kept as upload_config.json.legacy.bak).')
 end
 maybe_upload_notice() -- existing users: auto on, no key = tell them
+-- v1.13.7: fights left queued from an earlier session (failed
+-- run, recovered archive copy, auto-upload was off) upload on
+-- load instead of waiting for the next fight to queue. The
+-- helper's own lock keeps multibox clients from double-sending.
+upload_notice._launched, upload_notice._queued =
+    upload_notice.flush()
+if upload_notice._launched then
+    chat('upload helper started for ' ..
+        upload_notice._queued ..
+        ' queued fight(s) from an earlier session')
+end
 -- One-time noise-toggle notice for existing installs only.
 -- Settings are NOT changed; the flag persists so it shows once.
 if had_saved_settings and not settings.noise_notice_seen then

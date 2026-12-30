@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.13.7
+
+- **Queued fights auto-start the upload helper again.** The
+  helper was only launched when a new fight queued, so fights
+  already in `data/upload_queue/` - recovered from
+  `data/fight_archive/`, queued while auto-upload was off, or
+  left behind by a failed run - sat there until the next fight
+  or a manual `start_upload.vbs` double-click. Now the helper
+  starts on addon load when the queue is non-empty, when
+  `//vana upload auto on` is run with fights queued, and on
+  the new `//vana upload flush` (sends the queue without
+  re-queueing the last fight). The helper's lock still keeps
+  multibox clients from double-sending.
+- Auto-update (addon + helper) now points at the current
+  `darthjohnboy/vanalogs-addon` repo, legacy `battlecoach`
+  second. It previously listed `darthjohnboy/vanalogs`, which
+  is the site repo and holds no addon files.
+
 ## 1.13.6
 
 - **No more silent boss loss.** Six of eight Sortie bosses never

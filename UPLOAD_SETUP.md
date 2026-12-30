@@ -103,7 +103,8 @@ the receiver checks your player key (from the `keys` map, for
 the character who recorded the fight) server-side before
 storing anything. The key is never printed
 and never goes on the website or in the fight file. Fights
-that fail to send stay queued and retry on the next upload.
+that fail to send stay queued and retry on the next upload,
+on addon load, or with `//vana upload flush`.
 Uploaded fights move to `data/upload_queue/_sent/` and are
 auto-pruned after 5 days (`//vana upload prune [days|off]`);
 queued fights are never pruned. Receiver limits: 30 accepted

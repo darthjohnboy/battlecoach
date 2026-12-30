@@ -44,9 +44,9 @@
     POST to Google. Keep upload_config.json private.
 
     Self-update: at most once a day, before uploading, this helper
-    checks GitHub (raw file in darthjohnboy/battlecoach, falling
-    back to darthjohnboy/vanalogs after the repo rename - both
-    names are tried and the newest helper wins) for a newer
+    checks GitHub (raw file in darthjohnboy/vanalogs-addon,
+    falling back to the legacy darthjohnboy/battlecoach name -
+    both are tried and the newest helper wins) for a newer
     helper version. A download is only installed if it has
     a newer version marker, a sane size, and parses as valid
     PowerShell; the current script is kept beside it as
@@ -71,13 +71,13 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.13.6'
-# Both repo names are tried (legacy first): self-update keeps
-# working before and after the GitHub repo rename
-# battlecoach -> vanalogs, redirect or no redirect.
+$script:HelperVersion = '1.13.7'
+# Current addon repo first, legacy name second (redirect).
+# 'vanalogs' is the site repo and holds no helper - do not
+# point self-update at it (v1.13.7).
 $script:HelperUpdateUrls = @(
-    'https://raw.githubusercontent.com/darthjohnboy/battlecoach/main/vanalogs/Upload-VanaLogs.ps1',
-    'https://raw.githubusercontent.com/darthjohnboy/vanalogs/main/vanalogs/Upload-VanaLogs.ps1'
+    'https://raw.githubusercontent.com/darthjohnboy/vanalogs-addon/main/vanalogs/Upload-VanaLogs.ps1',
+    'https://raw.githubusercontent.com/darthjohnboy/battlecoach/main/vanalogs/Upload-VanaLogs.ps1'
 )
 # Captured at script scope: inside a function $MyInvocation
 # describes the function call, not this file.

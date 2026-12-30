@@ -186,6 +186,7 @@ The full report and timeline are also saved to
 | `//vana upload auto on` / `off` | Auto-upload important boss/arena fights only |
 | `//vana category <name\|auto\|list>` | Tag category: Ambuscade, Dynamis Divergence, Geas Fete, High Tier BF, Limbus, Master Trials, Odyssey, Omen, Sortie, Exemplar, Other |
 | `//vana diff <ve\|e\|n\|d\|vd\|off>` | HTMB/Ambuscade difficulty tag (Very Easy / Easy / Normal / Difficult / Very Difficult). Sticky until cleared, shown on panel/report, retags current/last fight |
+| `//vana upload flush` | Send already-queued fights (no re-queue) |
 | `//vana upload status` | Last upload result + prune state |
 | `//vana upload prune [days\|off]` | Auto-delete uploaded fights older than days (default 5) |
 | `//vana ep start` / `stop` / `status` | Exemplar session aggregate: kills/hr (tracked by mob HP hitting 0), EP/hr, party DPS, downtime; stop uploads one session named `Exemplar - <zone> - <top mob> xN`; Buffs tab shows self + party uptime |
@@ -327,7 +328,8 @@ map, so multibox alts each upload under their own name/key -
 and checked by the receiver before anything is stored.
 Nothing is read from any XIchecklist config. The key is
 never printed and never goes on the website or in the fight file. Fights that fail
-to send stay queued and retry on the next upload. Uploaded
+to send stay queued and retry on the next upload, on addon
+load, or with `//vana upload flush`. Uploaded
 fights move to `data/upload_queue/_sent/` and are auto-pruned
 after 5 days (on load and on each upload) so the folder does
 not grow forever - queued fights are never pruned.
@@ -337,9 +339,9 @@ not grow forever - queued fights are never pruned.
 ## Auto-update
 
 VanaLogs updates itself from GitHub
-(`darthjohnboy/battlecoach`, falling back to
-`darthjohnboy/vanalogs` after the repo rename - both names are
-checked and the newest version wins): a daily check runs about
+(`darthjohnboy/vanalogs-addon`, falling back to the
+legacy `darthjohnboy/battlecoach` name - both are checked
+and the newest version wins): a daily check runs about
 15 seconds
 after load, and `//vana update` checks right away
 (`//vana update auto off` stops the daily check). Your
