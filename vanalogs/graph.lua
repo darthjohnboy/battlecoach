@@ -1,4 +1,4 @@
--- VanaLogs graph module v1.13.2
+-- VanaLogs graph module v1.13.3
 -- FFLogs-style party DPS report, no CDN. Tables render in Lua;
 -- chart/timeline data loads ONCE from fight_<character>.json
 -- beside the HTML (v1.12.4: buckets used to be stored 3x - in

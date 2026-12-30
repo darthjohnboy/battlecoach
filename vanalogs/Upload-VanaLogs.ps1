@@ -71,7 +71,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.13.1'
+$script:HelperVersion = '1.13.3'
 # Both repo names are tried (legacy first): self-update keeps
 # working before and after the GitHub repo rename
 # battlecoach -> vanalogs, redirect or no redirect.
@@ -288,6 +288,82 @@ function Test-HelperUpdate([object]$cfg) {
     }
 }
 
+
+# --- Config migration guard (v1.13.3) ------------------------------
+# The Dec 29 bug: the standalone upload_config.json (own receiver
+# url + keys) was lost in the battlecoach -> vanalogs folder
+# rename and an old combined/legacy config landed in its place,
+# so every upload failed with "no key configured". Before reading
+# the config, score it against any copy still in the old folders
+# (..\battlecoach\data, ..\battlecoach_old\data): a standalone
+# config always wins and is never overwritten by a legacy one; a
+# legacy/missing config here is repaired from a standalone old
+# copy (legacy kept as upload_config.json.legacy.bak). Key values
+# are never printed.
+function Get-ConfigScore([string]$path) {
+    if (-not (Test-Path -LiteralPath $path)) { return -1 }
+    try {
+        $c = Get-Content -LiteralPath $path -Raw -Encoding UTF8 |
+            ConvertFrom-Json
+    } catch { return 0 }
+    $url = [string]$c.url
+    $hasUrl = (-not [string]::IsNullOrWhiteSpace($url) -and
+        $url -notlike '*RECEIVER-NOT-SET*')
+    $hasKey = $false
+    if ($null -ne $c.keys) {
+        foreach ($prop in $c.keys.PSObject.Properties) {
+            if ($prop.Name -notin @('YourCharacterName',
+                                    'YourAltName') -and
+                $prop.Value -is [string] -and
+                -not [string]::IsNullOrWhiteSpace(
+                    [string]$prop.Value) -and
+                ([string]$prop.Value) -notlike 'PASTE-*') {
+                $hasKey = $true
+            }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$c.key) -and
+        ([string]$c.key) -notlike 'PASTE-*') { $hasKey = $true }
+    $legacy = -not [string]::IsNullOrWhiteSpace(
+        [string]$c.xichecklist_config)
+    if ($hasUrl -and $hasKey -and -not $legacy) { return 2 }
+    if ($hasUrl -or $hasKey) { return 1 }
+    return 0
+}
+function Repair-UploadConfig {
+    try {
+        $ownScore = Get-ConfigScore $configPath
+        if ($ownScore -eq 2) { return }  # standalone: never touch
+        $parent = Split-Path -Parent $scriptDir
+        $best = $null; $bestScore = $ownScore
+        foreach ($oldName in @('battlecoach', 'battlecoach_old')) {
+            $candidate = Join-Path $parent `
+                (Join-Path $oldName 'data\upload_config.json')
+            $score = Get-ConfigScore $candidate
+            if ($score -gt $bestScore) {
+                $best = $candidate; $bestScore = $score
+            }
+        }
+        if ($null -eq $best) { return }
+        if (-not (Test-Path -LiteralPath $dataDir)) {
+            New-Item -ItemType Directory -Path $dataDir | Out-Null
+        }
+        if (Test-Path -LiteralPath $configPath) {
+            $bak = "$configPath.legacy.bak"
+            if (Test-Path -LiteralPath $bak) {
+                $bak = "$bak.$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+            }
+            Copy-Item -LiteralPath $configPath -Destination $bak
+        }
+        Copy-Item -LiteralPath $best -Destination $configPath -Force
+        Write-Host ('note: restored standalone upload_config.json ' +
+            'from the old battlecoach folder (legacy copy kept ' +
+            'as upload_config.json.legacy.bak)')
+    } catch {
+        Write-Host "config repair skipped: $($_.Exception.Message)"
+    }
+}
+
 # One uploader at a time (multibox clients queue into the same folder).
 if (Test-Path -LiteralPath $lockPath) {
     $age = (Get-Date) - (Get-Item -LiteralPath $lockPath).LastWriteTime
@@ -296,6 +372,7 @@ if (Test-Path -LiteralPath $lockPath) {
 try { Set-Content -LiteralPath $lockPath -Value $PID -Encoding ASCII } catch { }
 
 try {
+    Repair-UploadConfig
     if (-not (Test-Path -LiteralPath $configPath)) {
         Write-Status 'upload not configured: data\upload_config.json missing'
         exit 1

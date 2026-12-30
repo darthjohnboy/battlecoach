@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.2 (formerly BattleCoach)
+VanaLogs v1.13.3 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -37,7 +37,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.2'
+_addon.version = '1.13.3'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -56,24 +56,37 @@ if not _has_packets then packets = nil end
 -- Fresh installs get quiet defaults (AoE/auto-upload off) and no
 -- one-time noise-toggle notice; existing installs get it once.
 -- v1.13.1 folder rename: the addon folder is now
--- addons/vanalogs/ (was addons/battlecoach/). On first load, if
--- this folder's data/ has no settings/upload_config yet but the
--- old ../battlecoach/data/ exists, copy the user's data over:
--- settings*.xml, upload_config.json and the upload_queue
--- (incl. _sent). Copy only, never overwrite, old folder left
--- untouched - delete it by hand once everything looks right.
+-- addons/vanalogs/ (was addons/battlecoach/). Migration from
+-- ../battlecoach/data/ (or ../battlecoach_old/data/ if the old
+-- folder was renamed by hand) copies settings*.xml and queued
+-- fights per-file, never overwriting. upload_config.json is
+-- quality-aware (v1.13.3): a standalone config (receiver url +
+-- usable keys, no xichecklist_config) ALWAYS wins - it is never
+-- replaced by an older combined/legacy config, and if the copy
+-- that landed here is legacy while a standalone one still sits
+-- in an old folder, the standalone one is restored (legacy kept
+-- as upload_config.json.legacy.bak). This was the Dec 29 bug:
+-- the standalone config was lost in the rename and uploads
+-- silently failed with "no key configured".
 local _migrated_from_battlecoach = 0
+-- (global, not local: main chunk is at Lua's 200-local limit)
+_VANALOGS_CONFIG_RESTORED = false
 do
     local base = windower.addon_path or ''
     local norm = base:gsub('\\', '/')
     local parent = norm:match('^(.*/)vanalogs/$')
         or norm:match('^(.*/)vanalogs$')
     if parent then
-        local old = parent .. 'battlecoach/data/'
+        local sources = {parent .. 'battlecoach/data/',
+            parent .. 'battlecoach_old/data/'}
+        local function read_file(path)
+            local fh = io.open(path, 'rb')
+            if not fh then return nil end
+            local body = fh:read('*a'); fh:close()
+            return body
+        end
         local function exists(path)
-            local fh = io.open(path, 'r')
-            if fh then fh:close() return true end
-            return false
+            return read_file(path) ~= nil
         end
         local function list_dir(dir)
             local names = {}
@@ -99,40 +112,95 @@ do
                 end
             end)
         end
-        local function copy_new(src, dst)
-            if exists(dst) then return false end -- never overwrite
-            local fi = io.open(src, 'rb')
-            if not fi then return false end
-            local body = fi:read('*a'); fi:close()
-            if body == nil then return false end
+        local function write_file(dst, body)
             local fo = io.open(dst, 'wb')
             if not fo then return false end
             fo:write(body); fo:close()
+            return true
+        end
+        local function copy_new(src, dst)
+            if exists(dst) then return false end -- never overwrite
+            local body = read_file(src)
+            if body == nil then return false end
+            if not write_file(dst, body) then return false end
             _migrated_from_battlecoach =
                 _migrated_from_battlecoach + 1
             return true
         end
-        -- Only when the new folder has nothing of its own yet.
-        local have_own = exists(base .. 'data/upload_config.json')
-        if not have_own then
-            for _, name in ipairs(list_dir(base .. 'data')) do
-                if name:match('^settings.*%.xml$') then
-                    have_own = true
+        -- Standalone = own receiver url + a usable key and no
+        -- pre-decouple xichecklist_config pointer. Loose scan;
+        -- key values are never printed or stored.
+        local function config_score(body)
+            if not body or body == '' then return -1 end
+            local function field(k)
+                return body:match('"' .. k
+                    .. '"%s*:%s*"([^"]*)"') or ''
+            end
+            local function usable(k)
+                return k ~= '' and not k:find('^PASTE%-')
+                    and k ~= 'YourCharacterName'
+            end
+            local url = field('url')
+            local has_url = url ~= ''
+                and not url:find('RECEIVER-NOT-SET', 1, true)
+            local has_key = usable(field('key'))
+            local keys_body = body:match(
+                '"keys"%s*:%s*{(.-)}') or ''
+            for name, k in keys_body:gmatch(
+                    '"([^"]+)"%s*:%s*"([^"]*)"') do
+                if name ~= 'YourCharacterName'
+                   and name ~= 'YourAltName' and usable(k) then
+                    has_key = true
+                end
+            end
+            if has_url and has_key
+               and field('xichecklist_config') == '' then
+                return 2 -- standalone, preserve at all costs
+            end
+            if has_url or has_key then return 1 end
+            return 0 -- legacy/placeholder/unknown
+        end
+        ensure_dir(base .. 'data')
+        -- upload_config: best score wins; ties keep what is here.
+        local dest = base .. 'data/upload_config.json'
+        local dest_body = read_file(dest)
+        local dest_score = config_score(dest_body)
+        local best_body, best_score = nil, dest_score
+        for _, old in ipairs(sources) do
+            local body = read_file(old .. 'upload_config.json')
+            local score = config_score(body)
+            if score > best_score then
+                best_body, best_score = body, score
+            end
+        end
+        if best_body then
+            if dest_body and dest_body ~= '' then
+                local bak = dest .. '.legacy.bak'
+                if exists(bak) then
+                    bak = bak .. '.' .. os.time()
+                end
+                write_file(bak, dest_body)
+            end
+            if write_file(dest, best_body) then
+                _migrated_from_battlecoach =
+                    _migrated_from_battlecoach + 1
+                _VANALOGS_CONFIG_RESTORED = dest_body ~= nil
+            end
+        elseif not dest_body then
+            -- Nothing better anywhere: first old copy, as before.
+            for _, old in ipairs(sources) do
+                if copy_new(old .. 'upload_config.json', dest) then
+                    break
                 end
             end
         end
-        if not have_own and exists(old .. 'upload_config.json')
-            or not have_own and #list_dir(old) > 0 then
-            ensure_dir(base .. 'data')
+        -- Settings + queue: per-file, missing only, either source.
+        for _, old in ipairs(sources) do
             for _, name in ipairs(list_dir(old)) do
-                if name:match('^settings.*%.xml$')
-                    or name == 'upload_config.json' then
+                if name:match('^settings.*%.xml$') then
                     copy_new(old .. name, base .. 'data/' .. name)
                 end
             end
-            -- upload_config even if get_dir is unavailable
-            copy_new(old .. 'upload_config.json',
-                base .. 'data/upload_config.json')
             for _, sub in ipairs({'upload_queue/',
                     'upload_queue/_sent/'}) do
                 local names = list_dir(old .. sub)
@@ -2972,7 +3040,19 @@ local function upload_configured()
     return false, legacy and 'legacy' or 'missing'
 end
 local function maybe_upload_notice()
-    if upload_notice_shown or not settings.upload_auto then
+    if upload_notice_shown then return end
+    if not settings.upload_auto then
+        -- Sanity: a working standalone config but auto-upload
+        -- off on an existing install usually means the toggle
+        -- was lost in a settings migration, not a choice to
+        -- stop uploading. Say so once; never flip it ourselves
+        -- (uploads stay opt-in).
+        if had_saved_settings and upload_configured() then
+            upload_notice_shown = true
+            chat('upload is configured but auto-upload is OFF ' ..
+                'for this character - fights will not upload. ' ..
+                '//vana upload auto on to resume.')
+        end
         return
     end
     local ok, why = upload_configured()
@@ -5352,6 +5432,11 @@ if _migrated_from_battlecoach > 0 then
         .. 'looks right, and load with //lua load vanalogs.')
 end
 prune_sent() -- on load: clear old uploaded fights
+if _VANALOGS_CONFIG_RESTORED then
+    chat('restored your standalone upload_config.json from the ' ..
+        'old battlecoach folder (the legacy copy that was here ' ..
+        'is kept as upload_config.json.legacy.bak).')
+end
 maybe_upload_notice() -- existing users: auto on, no key = tell them
 -- One-time noise-toggle notice for existing installs only.
 -- Settings are NOT changed; the flag persists so it shows once.

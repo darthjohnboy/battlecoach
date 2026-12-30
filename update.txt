@@ -1,4 +1,4 @@
-version 1.13.2
+version 1.13.3
 vanalogs/vanalogs.lua vanalogs.lua
 vanalogs/aoe.lua aoe.lua
 vanalogs/graph.lua graph.lua

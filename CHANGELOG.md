@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.13.3
+
+- **Upload config migration fix.** The standalone
+  `data/upload_config.json` (own receiver url + keys) could be
+  lost in the battlecoach -> vanalogs folder rename, with an
+  old combined/legacy config landing in its place and every
+  upload failing "no key configured". First load and the
+  upload helper now score configs: a standalone config always
+  wins and is never overwritten by a legacy one; a legacy or
+  missing config is repaired from a standalone copy still in
+  `../battlecoach/data/` or `../battlecoach_old/data/` (legacy
+  kept as `upload_config.json.legacy.bak`). Settings and queued
+  fights migrate per-file, missing only, from either old folder.
+- Auto-upload sanity: if uploads are configured but
+  auto-upload is off for this character on an existing install,
+  the addon says so once per load with the exact command
+  (`//vana upload auto on`). It never flips the toggle itself -
+  uploads stay opt-in.
+
 ## 1.13.2
 
 - Weaponskill + skillchain events in the fight timeline
