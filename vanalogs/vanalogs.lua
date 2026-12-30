@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.3 (formerly BattleCoach)
+VanaLogs v1.13.4 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -37,7 +37,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.3'
+_addon.version = '1.13.4'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -3110,8 +3110,8 @@ local function queue_upload(f, force)
             return false, f.category ..
                 ' fight not auto-uploaded (//vana upload forces it)'
         end
-        if dur < 45 then
-            return false, 'fight under 45s, not uploaded ' ..
+        if dur < 30 then
+            return false, 'fight under 30s, not uploaded ' ..
                 '(//vana upload forces it)'
         end
     end
@@ -3157,7 +3157,7 @@ local function upload_status()
     if not fh then
         return 'no upload yet (auto ' ..
             (settings.upload_auto and 'on' or 'off') .. ', min ' ..
-            '45s)'
+            '30s)'
     end
     local line = fh:read('*l') or ''
     fh:close()

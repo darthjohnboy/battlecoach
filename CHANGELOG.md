@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.13.4
+
+- Auto-upload gate lowered from 45s to 30s: plenty of bosses
+  die in ~30 seconds and were being skipped. Manual
+  `//vana upload` still forces shorter fights; receiver
+  validation minimum (10s) unchanged.
+
 ## 1.13.3
 
 - **Upload config migration fix.** The standalone

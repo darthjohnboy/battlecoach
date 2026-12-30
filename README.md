@@ -71,7 +71,7 @@ starts.
 5. **Load it in game:** `//lua load vanalogs`
    Then turn auto-upload on once with
    `//vana upload auto on` if you want boss/arena fights
-   (45s+) and Exemplar sessions to upload themselves;
+   (30s+) and Exemplar sessions to upload themselves;
    `//vana upload` forces any single fight up.
 6. **Check the site** after a fight: open Rankings, hit
    Refresh, search your character or the target.
@@ -289,7 +289,7 @@ off on a fresh install until your key is configured), important
 fights upload themselves to the VanaLogs site charts
 page when they end, so Aminon kills are just there to graph and
 compare - no file hunting. Auto-upload needs the fight to last
-at least 45 seconds; shorter fights stay local unless you force
+at least 30 seconds; shorter fights stay local unless you force
 them with `//vana upload`. Auto-upload covers named bosses
 (Sortie, Odyssey, Dynamis Divergence, Geas Fete, Limbus)
 and arena content (Omen, High Tier BF, Ambuscade, Master Trials); EP/trash chains stay

@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     VanaLogs queues fight JSON in data\upload_queue\ at fight end
-    (auto-upload, fights 45s+ by default) or on //vana upload, then
+    (auto-upload, fights 30s+ by default) or on //vana upload, then
     launches start_upload.vbs, which runs this script hidden. This
     script POSTs each queued fight to VanaLogs's own Google
     Apps Script receiver; the receiver checks your private player
@@ -71,7 +71,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.13.3'
+$script:HelperVersion = '1.13.4'
 # Both repo names are tried (legacy first): self-update keeps
 # working before and after the GitHub repo rename
 # battlecoach -> vanalogs, redirect or no redirect.

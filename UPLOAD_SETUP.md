@@ -83,7 +83,7 @@ surgery only you can do.
    post it, or commit it anywhere.
 4. In game: `//lua load vanalogs`, then
    `//vana upload auto on` once if you want boss/arena
-   fights (45s+) and Exemplar sessions to upload themselves.
+   fights (30s+) and Exemplar sessions to upload themselves.
    Fresh installs default auto-upload **off** (and the AoE
    ring off); the panel, live alerts and post-fight report
    default on. `//vana upload` forces any single fight up,
@@ -130,7 +130,7 @@ for uploaded content. To get a log involving you removed, ask
 Darthjohnboy; Darthjohnboy and Stoutheart can delete any log,
 and requests are handled within 7 days.
 
-Fight doesn't show up? Was it boss/arena, 45s+, auto-upload
+Fight doesn't show up? Was it boss/arena, 30s+, auto-upload
 on? Force it with `//vana upload`. Check the config is at
 `addons/vanalogs/data/upload_config.json` with the real key
 and exact character name, and that the addon isn't nested in
