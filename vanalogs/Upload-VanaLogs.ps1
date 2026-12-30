@@ -71,7 +71,7 @@ param([switch]$DryRun, [switch]$NoSelfUpdate)
 # every release that changes this script (it tracks the addon
 # version). Keep the exact '$script:HelperVersion = 'x.y.z''
 # shape - the updater regex-matches it in the downloaded file.
-$script:HelperVersion = '1.13.4'
+$script:HelperVersion = '1.13.5'
 # Both repo names are tried (legacy first): self-update keeps
 # working before and after the GitHub repo rename
 # battlecoach -> vanalogs, redirect or no redirect.
@@ -488,7 +488,8 @@ try {
         New-Item -ItemType Directory -Path $sentDir | Out-Null
     }
 
-    $sent = 0; $failed = 0; $lastError = ''; $whoList = @()
+    $sent = 0; $failed = 0; $rejected = 0; $lastError = ''; $whoList = @()
+    $rejectedDir = Join-Path $queueDir '_rejected'
     foreach ($file in $files) {
         try {
             $fight = Get-Content -LiteralPath $file.FullName -Raw `
@@ -531,6 +532,18 @@ try {
                 $answer = $resp.Content | ConvertFrom-Json
                 if ($answer.ok) { $ok = $true; break }
                 $lastError = "$($file.Name): receiver said $($answer.error)"
+                # v1.13.5: a validation rejection will never pass on
+                # retry - park it in _rejected instead of failing
+                # every run forever. Bad key etc. stay queued.
+                if ([string]$answer.error -like 'fight rejected:*') {
+                    if (-not (Test-Path -LiteralPath $rejectedDir)) {
+                        New-Item -ItemType Directory -Path $rejectedDir | Out-Null
+                    }
+                    Move-Item -LiteralPath $file.FullName `
+                        -Destination (Join-Path $rejectedDir $file.Name) -Force
+                    $rejected++
+                    $lastError = "$($file.Name): $($answer.error) (moved to _rejected)"
+                }
                 break  # a real answer (bad key etc.) - retrying won't help
             } catch {
                 $lastError = "$($file.Name): $($_.Exception.Message)"
@@ -542,6 +555,8 @@ try {
                 -Destination (Join-Path $sentDir $file.Name) -Force
             $sent++
             if ($whoList -notcontains $who) { $whoList += $who }
+        } elseif (-not (Test-Path -LiteralPath $file.FullName)) {
+            # moved to _rejected above; already counted there
         } else {
             $failed++
         }
@@ -551,7 +566,7 @@ try {
         Write-Status ("uploaded $sent fight(s) to VanaLogs" +
             $(if ($whoList.Count) { " (for " + ($whoList -join ', ') + ")" } else { '' }))
     } else {
-        Write-Status "uploaded $sent, failed $failed - $lastError"
+        Write-Status "uploaded $sent, failed $failed, rejected $rejected - $lastError"
     }
 } finally {
     Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue

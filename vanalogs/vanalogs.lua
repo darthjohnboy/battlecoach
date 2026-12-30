@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.4 (formerly BattleCoach)
+VanaLogs v1.13.5 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -37,7 +37,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.4'
+_addon.version = '1.13.5'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -3102,6 +3102,12 @@ local function queue_upload(f, force)
     if f.session then f.category, f.important = 'Exemplar', true
     else f.category, f.important = classify_fight(f) end
     if not f.difficulty then stamp_difficulty(f) end
+    if dur < 10 then
+        -- Receiver validation minimum is 10s; queueing shorter
+        -- (even forced) only leaves a file retrying forever.
+        return false, 'fight under 10s, not queued ' ..
+            '(receiver minimum; nothing to upload)'
+    end
     if not force then
         if not settings.upload_auto then
             return false, 'auto-upload off'
@@ -3507,9 +3513,13 @@ party_cache.on_action = function(act)
     if act.category == 8 and actor_is_npc then
         local aid = action_id(act)
         if not aid or aid == 0 then return end -- interrupted cast
-        if not credit_involved(act.actor_id, ids,
-               any_target_friendly()) then
-            return -- someone else's mob casting: not our fight
+        -- v1.13.5: a cast at nobody friendly (boss self-buffing
+        -- Protect pre-pull) must not START a fight; credit_involved
+        -- treats any unclaimed mob as a pull while idle, which made
+        -- 1s phantom fights. Tracked/claimed mobs still count.
+        if not any_target_friendly()
+           and not mob_involved(act.actor_id, ids) then
+            return -- not our fight (yet)
         end
         local disp_name = unresolved_name(name) and 'a spell' or name
         touch_combat(act.actor_id)
@@ -3530,9 +3540,9 @@ party_cache.on_action = function(act)
     if act.category == 7 and actor_is_npc then
         local aid = action_id(act)
         if not aid or aid == 0 then return end -- interrupted/death-cancelled
-        if not credit_involved(act.actor_id, ids,
-               any_target_friendly()) then
-            return -- someone else's mob readying: not our fight
+        if not any_target_friendly()
+           and not mob_involved(act.actor_id, ids) then
+            return -- not our fight (yet); see cast note above
         end
         local disp_name = unresolved_name(name) and 'a TP move' or name
         touch_combat(act.actor_id)

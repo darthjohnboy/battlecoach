@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.13.5
+
+- **Phantom-fight fix.** An unclaimed boss casting a self-buff
+  (e.g. Haughty Paladin Protect IV pre-pull) counted as a pull
+  and started a 1-second, zero-damage fight, which then queued
+  and was rejected by the receiver (duration under the 10s
+  minimum), retrying on every helper run. Enemy casts/TP moves
+  that target nobody friendly now only count for tracked/claimed
+  mobs; fights under 10s are never queued (even forced); and the
+  helper parks receiver validation rejections in
+  `data/upload_queue/_rejected/` instead of retrying forever.
+
 ## 1.13.4
 
 - Auto-upload gate lowered from 45s to 30s: plenty of bosses
