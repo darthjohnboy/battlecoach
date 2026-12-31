@@ -26,7 +26,11 @@
  *     separately, even for the correct key, until the hour
  *     window passes; a success clears that scope's counter.
  *   GET ?fights=1   -> {fights:[{id,player,target,duration,
- *                      started,uploaded_at,total_dps,...}, ...]}
+ *                      started,uploaded_at,total_dps,
+ *                      personal_dps,sc_dps,sc_separate,...},
+ *                      ...]}  (rankings use personal_dps:
+ *                      skillchain damage excluded, see
+ *                      bcFightDamage)
  *                      newest first, everything retention
  *                      keeps. Cached 60s in CacheService,
  *                      chunked under the 100KB per-value
@@ -416,10 +420,67 @@ function bcBuffMapOk(map, nested) {
   return true;
 }
 
+// Skillchain separation. New payloads set sc_separate:true:
+// party dealt EXCLUDES skillchain damage, which rides along
+// as sc_damage (per party member, or top-level when no party
+// member carries it), so personal = sum(dealt),
+// sc = sum(sc_damage), total = personal + sc. Old payloads
+// (sc_separate absent/false) counted skillchains inside
+// dealt, so personal = sum(max(0, dealt - sc_damage)) per
+// player (floored: a closer's SC can exceed their own dealt),
+// total = sum(dealt), sc = sum(sc_damage). With only a
+// top-level sc_damage on an old payload there is no per-player
+// split to floor, so personal = max(0, total - sc). Rankings
+// use personal_dps so skillchains never inflate a player.
+function bcFightDamage(fight) {
+  var dealt = 0, partySc = 0, hasPartySc = false, personal = 0;
+  var party = (fight && fight.party) || [];
+  for (var i = 0; i < party.length; i++) {
+    var p = party[i] || {};
+    var d = typeof p.dealt === 'number' ? p.dealt : 0;
+    var sc = typeof p.sc_damage === 'number' ? p.sc_damage : 0;
+    if (p.sc_damage !== undefined) hasPartySc = true;
+    dealt += d;
+    partySc += sc;
+    personal += Math.max(0, d - sc);
+  }
+  var scTotal = hasPartySc ? partySc
+    : (typeof fight.sc_damage === 'number' ? fight.sc_damage : 0);
+  if (fight && fight.sc_separate === true) {
+    return {personal: dealt, sc: scTotal,
+            total: dealt + scTotal};
+  }
+  if (!hasPartySc && scTotal) {
+    personal = Math.max(0, dealt - scTotal);
+  }
+  return {personal: personal, sc: scTotal, total: dealt};
+}
+
 // Returns an error string, or null when the fight is valid.
 // Ranges are generous for real alliance content (a 2h Dynamis
 // run, ~100k DPS for one player) and still far below forged
 // leaderboard numbers.
+// Meta title for an upload. Addon versions before 1.13.9
+// could title a boss fight after an add/pet engaged last
+// (Triboulex as Malicious Spire); the boss HP samples mostly
+// name the real boss, so a strict-majority sampled name wins
+// for the list meta. Possessive pet titles resolve to owner.
+function bcMetaTarget(fight) {
+  var target = fight.target;
+  var counts = {}, total = 0, best = '', bestN = 0;
+  var hp = Array.isArray(fight.boss_hp) ? fight.boss_hp : [];
+  for (var i = 0; i < hp.length; i++) {
+    var n = hp[i] && typeof hp[i].name === 'string'
+      ? hp[i].name : '';
+    if (!n) continue;
+    counts[n] = (counts[n] || 0) + 1; total++;
+    if (counts[n] > bestN) { bestN = counts[n]; best = n; }
+  }
+  if (best && best !== target && bestN * 2 > total) return best;
+  var owner = /^(.+)'s .+$/.exec(target);
+  return owner ? owner[1] : target;
+}
+
 function validateFight(fight, player) {
   if (!fight || typeof fight !== 'object' ||
       Array.isArray(fight)) {
@@ -451,6 +512,21 @@ function validateFight(fight, player) {
       !bcNum(fight.sample_secs, 0, 7200, false)) {
     return 'bad sample_secs';
   }
+  // Skillchain separation flag + top-level aggregates (the
+  // per-party sc_damage/sc_count are range-checked below).
+  // Reject-not-coerce: "true"/1/null is not a boolean.
+  if (fight.sc_separate !== undefined &&
+      typeof fight.sc_separate !== 'boolean') {
+    return 'bad sc_separate';
+  }
+  if (fight.sc_damage !== undefined &&
+      !bcNum(fight.sc_damage, 0, 1000000 * dur, false)) {
+    return 'sc_damage out of range';
+  }
+  if (fight.sc_count !== undefined &&
+      !bcNum(fight.sc_count, 0, 1000000, true)) {
+    return 'sc_count out of range';
+  }
   if (typeof fight.category !== 'string' ||
       !BC_CATEGORIES[fight.category]) {
     return 'unknown category';
@@ -477,7 +553,6 @@ function validateFight(fight, player) {
     return 'party size out of range (1-18)';
   }
   var inParty = false;
-  var totalDealt = 0;
   for (var i = 0; i < fight.party.length; i++) {
     var p = fight.party[i];
     if (!p || typeof p !== 'object' || Array.isArray(p)) {
@@ -500,7 +575,6 @@ function validateFight(fight, player) {
         p.healed > 25000 * dur) {
       return 'healed out of range';
     }
-    totalDealt += p.dealt;
     if (p.sc_damage !== undefined &&
         (!bcNum(p.sc_damage, 0, 200000000, false) ||
          p.sc_damage > 100000 * dur)) {
@@ -537,7 +611,12 @@ function validateFight(fight, player) {
     }
   }
   if (!inParty) return 'uploader not in party';
-  if (totalDealt > 1000000 * dur) {
+  // Cap the EFFECTIVE total: with sc_separate the skillchain
+  // damage sits outside dealt, so personal+sc is what the
+  // 1M-DPS ceiling must bound (it also covers sum(dealt) for
+  // old payloads, where personal+sc >= dealt after flooring).
+  var dmgTotals = bcFightDamage(fight);
+  if (dmgTotals.personal + dmgTotals.sc > 1000000 * dur) {
     return 'total dealt out of range';
   }
   if (fight.self_job !== undefined &&
@@ -773,7 +852,7 @@ function doPost(e) {
     try {
       var folder = fightFolder(true);
       var started = fight.started;
-      var target = fight.target;
+      var target = bcMetaTarget(fight);
       var name = 'fight_' + started + '_' + player + '_' +
         target.replace(/[^A-Za-z0-9]+/g, '_') + '.json';
       var existing = folder.getFilesByName(name);
@@ -794,10 +873,7 @@ function doPost(e) {
           'reached (' + BC_UPLOAD_DAILY_CAP +
           '/day) - try tomorrow'});
       }
-      var total = 0;
-      for (var i = 0; i < fight.party.length; i++) {
-        total += fight.party[i].dealt;
-      }
+      var dmg = bcFightDamage(fight);
       var duration = fight.duration;
       var meta = {
         player: player, target: target, duration: duration,
@@ -806,7 +882,14 @@ function doPost(e) {
         // HTMB/Ambuscade difficulty tag (VE/E/N/D/VD, '' = untagged)
         difficulty: fight.difficulty,
         started: started, uploaded_at: new Date().toISOString(),
-        total_dps: Math.round(total / duration)
+        total_dps: Math.round(dmg.total / duration),
+        // Rankings use personal_dps (skillchains excluded);
+        // sc_dps is the skillchain slice, total_dps the sum
+        // (old payloads: personal+sc can exceed total when a
+        // closer's SC was floored out of their dealt).
+        personal_dps: Math.round(dmg.personal / duration),
+        sc_dps: Math.round(dmg.sc / duration),
+        sc_separate: fight.sc_separate === true
       };
       // Job meta: uploader job (for character rows +
       // filter/sort by job) + compact party jobs list. All

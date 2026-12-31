@@ -868,9 +868,10 @@ function graph.json(f)
     local events = {}
     for _, ev in ipairs(f.graph_events or {}) do
         events[#events + 1] = string.format(
-            '{"at":%s,"kind":%s,"who":%s,"detail":%s,"amt":%s,"tp":%s}',
+            '{"at":%s,"kind":%s,"who":%s,"detail":%s,"amt":%s,"tp":%s,"hits":%s}',
             num(ev.at), jesc(ev.kind), jesc(ev.who),
-            jesc(ev.detail), num(ev.amt), num(ev.tp))
+            jesc(ev.detail), num(ev.amt), num(ev.tp),
+            num(ev.hits or 1))
     end
     local session = 'null'
     if f.session then

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.13.9
+
+- **Boss fights keep the boss's name.** The hate tracker used
+  to rename the fight after whatever mob was engaged last, so
+  adds and pets stole the title (Triboulex logged as Malicious
+  Spire, Ark Angel MR as Ark Angel's Tiger) and polluted the
+  boss HP timeline. Now the title only changes when a known
+  boss promotes over an add/pet title, boss HP samples only
+  the titled boss (add samples from before a promotion are
+  dropped), and a possessive pet title resolves to its owner.
+  The site also corrects the detail-page title on older
+  uploads from the majority boss-HP name; list rows keep the
+  stored title until re-upload. Receiver meta derives the
+  same corrected title at upload (needs redeploy).
+- Timeline events export their AoE `hits` count again (the
+  v1.13.8 condense counted hits but graph.lua never wrote
+  them into fight.json, so the site could not show ×N).
+
 ## 1.13.8
 
 - **AoE enemy moves condense to one timeline line.** One action

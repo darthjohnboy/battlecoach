@@ -1,5 +1,5 @@
 --[[
-VanaLogs v1.13.8 (formerly BattleCoach)
+VanaLogs v1.13.9 (formerly BattleCoach)
 Battle logs and coaching for Final Fantasy XI
 Logs a fight as it happens, then gives a post-fight report with
 plain strategy recommendations based only on what was observed.
@@ -38,7 +38,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.8'
+_addon.version = '1.13.9'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -1980,6 +1980,11 @@ end
 local function boss_hp_note(id)
     if not feature_on('bosshp') or not F.active then return end
     id = id or F.target_id
+    -- v1.13.9: boss HP follows the fight's titled target only.
+    -- Sampling whatever mob was last touched let adds/pets
+    -- (Malicious Spire, Ark Angel's Tiger) overwrite boss_name
+    -- and pollute the HP timeline.
+    if F.target_id and id ~= F.target_id then return end
     local mob = id and get_mob(id)
     if not mob or mob.hpp == nil then return end
     local at = math.max(0, os.time() - F.start)
@@ -2337,7 +2342,44 @@ end
 local function note_enemy(f, id)
     if not id then return end
     local n = mob_name(id)
-    if n and not n:match('^mob %d+$') then f.enemies[n] = true end
+    if not n or n:match('^mob %d+$') then return end
+    f.enemies[n] = true
+    -- v1.13.9: a known boss promotes over an add/pet title.
+    -- Fights often start on (or swap to) an add - Triboulex
+    -- logged as Malicious Spire, Ark Angel MR as Ark Angel's
+    -- Tiger - so when a named boss shows up and the current
+    -- title is not one, the boss takes the title. Possessive
+    -- pet names never count as the boss ('ark angel' matches
+    -- inside "Ark Angel's Tiger").
+    if f.target_name and f.target_name ~= n
+        and not n:find("'s ", 1, true) then
+        local function known(name)
+            if name:find("'s ", 1, true) then return false end
+            local names = {name:lower()}
+            if has_any_boss(names, HTBF_UNIQUE) then
+                return true
+            end
+            for cat in pairs(BOSSES) do
+                if boss_in_category(names, cat) then
+                    return true
+                end
+            end
+            return false
+        end
+        if known(n) and not known(f.target_name) then
+            f.target_id = id
+            f.target_name = n
+            f.boss_name = n
+            f.last_boss_hpp = nil
+            -- Drop HP samples taken while the add held the
+            -- title; the timeline is the boss's, not the add's.
+            local kept = {}
+            for _, hp in ipairs(f.boss_hp or {}) do
+                if hp.name == n then kept[#kept + 1] = hp end
+            end
+            f.boss_hp = kept
+        end
+    end
 end
 
 local function start_fight(target_id)
@@ -3305,6 +3347,48 @@ local function fight_end_stamp(f)
 end
 local function end_fight(reason)
     if not F.active then return end
+    -- v1.13.9: final title check before classify/upload. A
+    -- known boss among the enemies beats an add title even if
+    -- promotion never fired live (snapshot restore, boss only
+    -- seen in packets); a possessive pet title with no boss
+    -- seen resolves to its owner.
+    do
+        local function known(name)
+            if not name or name:find("'s ", 1, true) then
+                return false
+            end
+            local names = {name:lower()}
+            if has_any_boss(names, HTBF_UNIQUE) then
+                return true
+            end
+            for cat in pairs(BOSSES) do
+                if boss_in_category(names, cat) then
+                    return true
+                end
+            end
+            return false
+        end
+        if not known(F.target_name) then
+            for n in pairs(F.enemies or {}) do
+                if known(n) then
+                    F.target_name = n
+                    F.boss_name = n
+                    local kept = {}
+                    for _, hp in ipairs(F.boss_hp or {}) do
+                        if hp.name == n then
+                            kept[#kept + 1] = hp
+                        end
+                    end
+                    F.boss_hp = kept
+                    break
+                end
+            end
+        end
+        if F.target_name then
+            local owner = F.target_name:match("^(.+)'s .+$")
+            if owner then F.target_name = owner end
+        end
+    end
     F.active = false
     F.ended = fight_end_stamp(F)
     log_event('fight end (' .. (reason or 'done') .. ')')
@@ -4568,10 +4652,14 @@ local function sample()
                 end
             end
         end
-        if cur_id and cur_id ~= F.target_id then
-            F.target_id = cur_id
-            F.target_name = mob_name(cur_id)
+        if cur_id then
+            -- v1.13.9: hate follows the current mob, but the
+            -- fight title does NOT. Overwriting target_id/name
+            -- here renamed boss fights after whatever add/pet
+            -- was engaged last. note_enemy still lets a known
+            -- boss promote over an add title.
             F.mobs[cur_id] = os.time()
+            note_enemy(F, cur_id)
             if F.hate_mob_id ~= cur_id then
                 F.hate_holder, F.hate_src = nil, nil
             end
