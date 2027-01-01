@@ -2,16 +2,9 @@
 
 Battle logs and coaching for Final Fantasy XI
 
-Formerly BattleCoach (renamed in v1.13.0; addon folder
-renamed in v1.13.1). The addon folder is
-`Windower/addons/vanalogs/` (`//lua load vanalogs`).
-Coming from the old `battlecoach` folder? Just drop
-`vanalogs` beside it and load it - on first load your
-settings, `data/upload_config.json` and queued fights are
-copied over from `../battlecoach/data/` automatically
-(nothing is overwritten; delete the old folder once it
-looks right). `//vana` is the main command; `//coach`,
-`//blog` and `//battlecoach` still work as aliases.
+![VanaLogs fight report](../image-ef7a93bb.png)
+
+The addon folder is `Windower/addons/vanalogs/` (`//lua load vanalogs`). `//vana` is the main command.
 
 Your fight, logged. Your mistakes, itemized.
 
@@ -22,17 +15,18 @@ change next pull — based only on what it actually saw.
 
 Viewing fights is public; uploading is invite-only while we
 shake out bugs. Site:
-<https://darthjohnboy.github.io/ffxi-achievement-compare/battlecoach.html>
-— the Join Beta tab there walks through the same steps.
+<https://darthjohnboy.github.io/vanalogs/>
+— sign up there to request an upload key.
 
-1. **Ask Darthjohnboy for an upload key** — in game,
-   Discord or FFXIAH, with your character name and server.
-   Keys are issued manually; there is no self-serve signup.
+1. **Sign up for an upload key** on the site above with
+   your character name and server. Signups are approved
+   manually, so your key arrives once Darthjohnboy approves
+   the request.
    Your upload key only authorizes uploads as your character;
    it cannot delete logs. Never share it or post it anywhere.
 2. **Download** VanaLogs from GitHub:
-   <https://github.com/darthjohnboy/battlecoach>
-   (Code -> Download ZIP, or the beta zip Darthjohnboy hands you).
+   <https://github.com/darthjohnboy/vanalogs-addon/releases>
+   (grab the latest release zip).
 3. **Install:** put the `vanalogs` folder in
    `Windower/addons/`, so the Lua files sit directly in
    `Windower/addons/vanalogs/` — not nested in a second
@@ -47,8 +41,7 @@ shake out bugs. Site:
    under your character name (`"keys": {"YourName": "..."}` —
    add one entry per alt that uploads from this PC), and set
    `url` to the VanaLogs receiver URL Darthjohnboy gives you with
-   the key (the Join Beta tab's config-template download has
-   it pre-filled). The old single `player` + `key` pair still
+   the key (the signup page's config template has it pre-filled). The old single `player` + `key` pair still
    works for a one-character setup. VanaLogs reads only
    its own config file — if yours still has an
    `xichecklist_config` line from before v1.12.6, move the
@@ -157,7 +150,7 @@ The full report and timeline are also saved to
 
 ## Commands
 
-`//vana` and `//blog` work everywhere `//vana` does below.
+
 
 | Command | What it does |
 | --- | --- |
@@ -266,13 +259,13 @@ Panel size: `//vana font 14` (8-20, saved; panel resizes).
 ## Install
 
 See **Get started (closed beta)** at the top: download from
-<https://github.com/darthjohnboy/battlecoach>, copy the
+<https://github.com/darthjohnboy/vanalogs-addon/releases>, copy the
 `vanalogs` folder into `Windower/addons/` (files directly
 in `Windower/addons/vanalogs/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load vanalogs`.
 
-Version 1.13.3. Author: Bruno.
+Version 1.13.9. Author: Bruno.
 
 ## Auto-upload to the VanaLogs site
 
@@ -329,10 +322,7 @@ not grow forever - queued fights are never pruned.
 
 ## Auto-update
 
-VanaLogs updates itself from GitHub
-(`darthjohnboy/vanalogs-addon`, falling back to the
-legacy `darthjohnboy/battlecoach` name - both are checked
-and the newest version wins): a daily check runs about
+VanaLogs updates itself from GitHub (`darthjohnboy/vanalogs-addon`): a daily check runs about
 15 seconds
 after load, and `//vana update` checks right away
 (`//vana update auto off` stops the daily check). Your
