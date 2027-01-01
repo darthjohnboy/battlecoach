@@ -799,12 +799,15 @@ function graph.json(f)
             '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
             '"sub_job_level":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
             '"sc_damage":%s,"sc_count":%s,"dot_est":%s,' ..
+            '"dot_detail":%s,"pet":%s,' ..
             '"active_secs":%s,"deaths":%s,"parse":%s,' ..
             '"dealt_b":%s,"taken_b":%s,"healed_b":%s}',
             jesc(p.name), jesc(p.job or ''), jesc(p.sub_job or ''),
             num(p.job_level), num(p.sub_job_level),
             num(p.dealt), num(p.taken), num(p.healed),
-            num(p.sc_damage), num(p.sc_count), num(p.dot_est), p.dot_detail and jval(p.dot_detail) or 'null',
+            num(p.sc_damage), num(p.sc_count), num(p.dot_est),
+            p.dot_detail and jval(p.dot_detail) or 'null',
+            p.pet and 'true' or 'false',
             num(p.active_secs), num(p.deaths),
             p.parse and jval(p.parse) or 'null',
             buckets(p.dealt_b),

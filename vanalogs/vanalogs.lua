@@ -38,7 +38,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.14.0'
+_addon.version = '1.14.1'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -1269,6 +1269,10 @@ local function party_entry(id)
         F.party[id] = e
     end
     e.name = name
+    -- v1.14.1: tag pets (luopan/avatar/jug/automaton/wyvern)
+    -- via owner pet_index so the site never obscures them.
+    -- Sticky: cache refresh may lag a resummon.
+    if pet_owner(id) then e.pet = true end
     local info = (F.jobs and F.jobs[name]) or party_jobs[id]
     if info then
         e.job, e.sub_job = info.job, info.sub_job
@@ -1329,6 +1333,7 @@ local function ep_party_entry(id)
         EP.party[id] = e
     end
     e.name = mob_name(id)
+    if pet_owner(id) then e.pet = true end
     local info = (EP.jobs and EP.jobs[e.name]) or party_jobs[id]
     if info then
         e.job, e.sub_job = info.job, info.sub_job

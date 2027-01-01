@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.14.1
+
+- **Pets are never obscured on the site.** Party entries for
+  pets (luopan, avatar, jug pet, automaton, wyvern) now export
+  `pet: true`, detected via the owner's pet, and the receiver
+  skips those names when masking unrevealed players. Needs
+  receiver redeploy (2027-01-01g).
+- Fixed fight JSON export shifting fields after `dot_est`
+  (missing `dot_detail` placeholder in graph.lua).
+
 ## 1.14.0
 
 - **Estimated DoT damage.** The game sends no tick packets,

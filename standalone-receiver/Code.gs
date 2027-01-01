@@ -1,3 +1,5 @@
+// VanaLogs receiver v2027-01-01g — redeploy check: GET the /exec URL, expect this version.
+var RECEIVER_VERSION = '2027-01-01g';
 /**
  * BattleCoach fights receiver — STANDALONE.
  *
@@ -185,7 +187,7 @@ function doGet(e) {
   // in a URL lands in logs/history.
   if (params.fights) result = bcMaskObscured(listFights());
   else if (params.fight) result = bcMaskObscured(getFight(params.fight));
-  else result = {ok: true, service: 'battlecoach-fights'};
+  else result = {ok: true, service: 'vanalogs-fights', version: RECEIVER_VERSION};
   var json = JSON.stringify(result);
   var out;
   if (callback) {
@@ -255,6 +257,7 @@ var BC_NUMERIC_KEYS = {
   version: true, duration: true, started: true,
   sample_secs: true, dealt: true, taken: true, healed: true,
   sc_damage: true, sc_count: true, active_secs: true,
+  dot_est: true,
   job_level: true, sub_job_level: true, kills: true, ep: true,
   ep_per_hour: true, kills_per_hour: true, downtime_secs: true,
   downtime_pct: true, longest_gap_secs: true,
@@ -579,6 +582,14 @@ function validateFight(fight, player) {
         (!bcNum(p.sc_damage, 0, 200000000, false) ||
          p.sc_damage > 100000 * dur)) {
       return 'sc_damage out of range';
+    }
+    if (p.pet !== undefined && typeof p.pet !== 'boolean') {
+      return 'bad pet flag';
+    }
+    if (p.dot_est !== undefined &&
+        (!bcNum(p.dot_est, 0, 200000000, false) ||
+         p.dot_est > 2000 * dur)) {
+      return 'dot_est out of range';
     }
     if (p.sc_count !== undefined &&
         !bcNum(p.sc_count, 0, 100000, true)) {
@@ -1328,13 +1339,72 @@ function bcObscureAlias(name) {
       .slice(0, 4).toUpperCase();
 }
 function bcMaskObscured(obj) {
+  // Default-obscure: every character name in a public response
+  // is masked to a consistent Player-XXXX alias UNLESS they
+  // have signed up (a KEY_<Character> property exists, created
+  // on signup approval -- so claiming reveals all past logs
+  // retroactively) or are the uploader. The BC_OBSCURE list
+  // overrides signup: an obscured name masks even if signed up.
+  // Stored files keep real names; masking is read-time only.
   var props = PropertiesService.getScriptProperties();
-  var names = bcObscureNames(props);
-  if (!names.length || obj == null) return obj;
-  var patterns = names.map(function(name) {
-    return {re: new RegExp('\\b' + name + '\\b', 'gi'),
-            alias: bcObscureAlias(name)};
+  if (obj == null) return obj;
+  var all = props.getProperties();
+  var revealed = {};
+  for (var prop in all) {
+    if (prop.indexOf('KEY_') === 0)
+      revealed[prop.slice(4).toLowerCase()] = true;
+  }
+  var forced = {};
+  bcObscureNames(props).forEach(function(n) {
+    forced[n.toLowerCase()] = true;
   });
+  // Collect candidate character names from the payload itself:
+  // uploader/player fields, party[].name, party_buffs and
+  // party_jobs keys.
+  var candidates = {};
+  var petNames = {}; // v1.14.1: addon-tagged pets, never masked
+  function collect(v) {
+    if (Array.isArray(v)) { v.forEach(collect); return; }
+    if (!v || typeof v !== 'object') return;
+    ['uploader', 'player'].forEach(function(k) {
+      if (typeof v[k] === 'string') candidates[v[k]] = true;
+    });
+    if (Array.isArray(v.party)) v.party.forEach(function(m) {
+      if (m && typeof m.name === 'string') {
+        candidates[m.name] = true;
+        if (m.pet === true) petNames[m.name.toLowerCase()] = true;
+      }
+    });
+    ['party_buffs', 'party_jobs'].forEach(function(k) {
+      if (v[k] && typeof v[k] === 'object')
+        Object.keys(v[k]).forEach(function(n) { candidates[n] = true; });
+    });
+    Object.keys(v).forEach(function(k) { collect(v[k]); });
+  }
+  collect(obj);
+  var patterns = [];
+  Object.keys(candidates).forEach(function(name) {
+    if (!/^[A-Za-z]{3,15}$/.test(name)) return;
+    if (petNames[name.toLowerCase()]) return; // tagged pet
+    // Old logs (pre-1.14.1) have no pet tag: luopan/avatar
+    // names are fixed, so whitelist those only.
+    if ('Luopan,Carbuncle,Fenrir,Ifrit,Shiva,Garuda,Titan,Ramuh,Leviathan,Diabolos,CaitSith,Alexander,Odin,Siren,Atomos'.split(',').indexOf(name) >= 0) return;
+    var lower = name.toLowerCase();
+    if (revealed[lower] && !forced[lower]) return;
+    patterns.push({re: new RegExp('\\b' + name + '\\b', 'gi'),
+                   alias: bcObscureAlias(name)});
+  });
+  // Forced-obscure names mask even if absent from candidates
+  // (e.g. mentioned only in timeline text).
+  Object.keys(forced).forEach(function(lower) {
+    if (petNames[lower]) return;
+    if (!candidates[lower] &&
+        !Object.keys(candidates).some(function(n) {
+          return n.toLowerCase() === lower; }))
+      patterns.push({re: new RegExp('\\b' + lower + '\\b', 'gi'),
+                     alias: bcObscureAlias(lower)});
+  });
+  if (!patterns.length) return obj;
   function maskString(s) {
     var out = s;
     patterns.forEach(function(p) { out = out.replace(p.re, p.alias); });
@@ -1350,8 +1420,6 @@ function bcMaskObscured(obj) {
     }
     return v;
   }
-  // Walk builds fresh objects, so the cached fight list
-  // (unmasked, server-side only) is never mutated.
   return walk(obj);
 }
 
