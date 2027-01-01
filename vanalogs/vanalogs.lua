@@ -38,7 +38,7 @@ Commands:
 
 _addon.name = 'VanaLogs'
 _addon.author = 'Bruno'
-_addon.version = '1.13.9'
+_addon.version = '1.14.0'
 _addon.commands = {'vana', 'coach', 'blog', 'battlecoach'}
 
 local res = require('resources')
@@ -451,6 +451,7 @@ local function new_fight(now)
         sc_party_damage = 0, sc_party_count = 0,
         mobs = {}, -- enemy ids involved in THIS fight
         party = {}, -- v1.4 graph: per-friendly buckets
+        dot_segs = {}, dot_active = {}, -- v1.14 DoT estimates
         phases = {}, graph_events = {}, -- Aminon analysis
         enemies = {}, category = nil, zone = nil, zone_id = nil,
         difficulty = nil,
@@ -1263,7 +1264,7 @@ local function party_entry(id)
     if not e then
         e = {name = name, dealt = 0, taken = 0, healed = 0,
              dealt_b = {}, taken_b = {}, healed_b = {},
-             sc_damage = 0, sc_count = 0,
+             sc_damage = 0, sc_count = 0, dot_est = 0,
              active_secs = 0, active_b = {}, deaths = 0}
         F.party[id] = e
     end
@@ -1323,7 +1324,7 @@ local function ep_party_entry(id)
     if not e then
         e = {name = mob_name(id), dealt = 0, taken = 0, healed = 0,
              dealt_b = {}, taken_b = {}, healed_b = {},
-             sc_damage = 0, sc_count = 0,
+             sc_damage = 0, sc_count = 0, dot_est = 0,
              active_secs = 0, active_b = {}, deaths = 0}
         EP.party[id] = e
     end
@@ -1434,6 +1435,76 @@ party_cache.guard_error = function(err)
             tostring(err):sub(1, 60) ..
             '). If this repeats, //lua reload vanalogs.')
     end
+end
+
+
+-- v1.14 DoT estimation. The game sends no tick packets, so
+-- ticks are estimated from documented potency and labelled
+-- est. everywhere. Helix: tick = initial hit (cap 9999),
+-- every 10s, duration capped at 180s (90s base at 99 +
+-- Dark Arts/Ebullience headroom; resist unknown). Others
+-- tick every 3s at conservative flat values: elemental
+-- debuffs 5 (150+ INT tier), Dia 1/2/3, Bio 3/8/9 (dark
+-- skill caps), Poison 25 / Poison II 50 (below the
+-- 500-skill documented 55/82; caster skill unknown).
+-- Durations are base spell durations; gear/merits/Saboteur
+-- extension is not modelled. Segments close on overwrite,
+-- fight end (graph export), or duration cap.
+party_cache.dot_spells = {
+    ['Dia'] = {slot='diabio', tick=1, dur=60, prio=1},
+    ['Bio'] = {slot='diabio', tick=3, dur=60, prio=2},
+    ['Dia II'] = {slot='diabio', tick=2, dur=120, prio=3},
+    ['Bio II'] = {slot='diabio', tick=8, dur=120, prio=4},
+    ['Dia III'] = {slot='diabio', tick=3, dur=150, prio=5},
+    ['Bio III'] = {slot='diabio', tick=9, dur=150, prio=6},
+    ['Poison'] = {slot='poison', tick=25, dur=90, prio=1},
+    ['Poison II'] = {slot='poison', tick=50, dur=90, prio=2},
+    ['Burn'] = {slot='elem_Burn', tick=5, dur=90, neg='Frost'},
+    ['Frost'] = {slot='elem_Frost', tick=5, dur=90, neg='Choke'},
+    ['Choke'] = {slot='elem_Choke', tick=5, dur=90, neg='Rasp'},
+    ['Rasp'] = {slot='elem_Rasp', tick=5, dur=90, neg='Shock'},
+    ['Shock'] = {slot='elem_Shock', tick=5, dur=90, neg='Drown'},
+    ['Drown'] = {slot='elem_Drown', tick=5, dur=90, neg='Burn'},
+}
+party_cache.note_dot = function(actor_id, target_id, name, dmg)
+    if not F.active or not name then return end
+    local spec, tick, interval, prio
+    local lower = name:lower()
+    if lower:find('helix') then
+        if not dmg or dmg <= 0 then return end
+        local tier = lower:find('helix ii') and 2 or 1
+        spec = {slot='helix', dur=180}
+        tick = math.min(dmg, 9999)
+        interval, prio = 10, tier
+    else
+        spec = party_cache.dot_spells[name]
+        if not spec then return end
+        tick, interval, prio = spec.tick, 3, spec.prio or 1
+    end
+    F.dot_segs = F.dot_segs or {}
+    F.dot_active = F.dot_active or {}
+    local by_target = F.dot_active[target_id]
+    if not by_target then
+        by_target = {}
+        F.dot_active[target_id] = by_target
+    end
+    local now = math.max(0, os.time() - F.start)
+    local cur = by_target[spec.slot]
+    if cur and (cur.prio or 1) > prio then return end
+    if cur then cur.end_at = now end
+    if spec.neg then
+        local neg = by_target['elem_' .. spec.neg]
+        if neg then
+            neg.end_at = now
+            by_target['elem_' .. spec.neg] = nil
+        end
+    end
+    local seg = {who = mob_name(actor_id), spell = name,
+        tick = tick, interval = interval, prio = prio,
+        start_at = now, dur = spec.dur}
+    F.dot_segs[#F.dot_segs + 1] = seg
+    by_target[spec.slot] = seg
+    party_entry(actor_id) -- ensure caster row exists
 end
 
 -- v1.10 Parse stats: per-player offensive/defensive breakdown.
@@ -3884,6 +3955,9 @@ party_cache.on_action = function(act)
                 if not F.active then touch_combat(t.id) end
                 ep_track(t.id)
                 party_add(act.actor_id, 'dealt', dmg)
+                if act.category == 4 then
+                    party_cache.note_dot(act.actor_id, t.id, name, dmg)
+                end
             elseif dmg > 0 and actor_is_npc
                    and is_friendly(t.id, ids)
                    and involved then
@@ -3892,6 +3966,12 @@ party_cache.on_action = function(act)
                 party_add(t.id, 'taken', dmg)
                 recap_note(t.id, 'taken', name .. ' from ' ..
                     mob_name(act.actor_id), dmg)
+            end
+            if act.category == 4 and actor_friendly
+               and is_enemy(t.id) and involved and F.active
+               and PARSE_MSG.enf_land[a.message] then
+                if not F.active then touch_combat(t.id) end
+                party_cache.note_dot(act.actor_id, t.id, name, dmg)
             end
             if act.category == 3 and actor_friendly and is_enemy(t.id)
                and involved and F.active then

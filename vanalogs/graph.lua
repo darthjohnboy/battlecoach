@@ -51,7 +51,8 @@ end
 local function rows_for(f, metric, dur)
     local rows, total = {}, 0
     for _, p in pairs(f.party or {}) do
-        local amt = p[metric] or 0
+        local amt = (p[metric] or 0)
+            + (metric == 'dealt' and (p.dot_est or 0) or 0)
         if amt > 0 or metric == 'dealt' then
             rows[#rows + 1] = {name = p.name, job = p.job,
                 sub_job = p.sub_job, job_level = p.job_level,
@@ -59,6 +60,7 @@ local function rows_for(f, metric, dur)
                 active_secs = p.active_secs or 0,
                 deaths = p.deaths or 0,
                 sc_damage = p.sc_damage or 0,
+                dot_est = p.dot_est or 0,
                 sc_count = p.sc_count or 0,
                 buckets = p[metric .. '_b'] or {}}
             total = total + amt
@@ -116,7 +118,9 @@ local function table_html(rows, total, dur, unit,
     local h = {}
     if show_sc then
         h[#h + 1] = '<p class="note">Personal DPS excludes ' ..
-            'skillchain damage. The Skillchain row is the ' ..
+            'skillchain damage; includes estimated DoT ticks ' ..
+            '(Helix/Dia/Bio/Poison/elemental, labelled est.). ' ..
+            'The Skillchain row is the ' ..
             'party total; SC closed is what each player ' ..
             'closed (already in that row).</p>'
     end
@@ -147,6 +151,9 @@ local function table_html(rows, total, dur, unit,
             (show_sc and '<td>%s</td>' or '%s') ..
             '<td>%.2f%%</td><td class="dps">%s</td><td>%d</td></tr>',
             parse, r.color, esc(r.name) ..
+                ((r.dot_est or 0) > 0 and
+                    (' <span class="note">incl. ' ..
+                     num(r.dot_est) .. ' est. DoT</span>') or '') ..
                 ((r.job and r.job ~= '') and
                     (' <span class="note">' .. esc(r.job) ..
                      ((r.job_level or 0) > 0 and r.job_level or '') ..
@@ -155,7 +162,7 @@ local function table_html(rows, total, dur, unit,
                           ((r.sub_job_level or 0) > 0
                               and r.sub_job_level or '')) or '') ..
                      '</span>') or ''),
-            amount_cell(r.amount, r.color),
+            amount_cell(r.amount, r.color) .. '',
             show_sc and (num(r.sc_damage) ..
                 ((r.sc_count or 0) > 0
                     and ' x' .. r.sc_count or '')) or '',
@@ -187,8 +194,34 @@ local function table_html(rows, total, dur, unit,
     return table.concat(h, '\n')
 end
 
+
+-- v1.14: fold DoT estimate segments into party dot_est.
+-- Ticks land every interval after cast; segment ends at
+-- overwrite (end_at), duration cap, or fight duration.
+local function apply_dot_est(f, dur)
+    for _, p in pairs(f.party or {}) do p.dot_est = 0 end
+    local by_name = {}
+    for _, p in pairs(f.party or {}) do by_name[p.name] = p end
+    for _, seg in ipairs(f.dot_segs or {}) do
+        local stop = math.min(seg.end_at or dur,
+            (seg.start_at or 0) + (seg.dur or 0), dur)
+        local ticks = math.floor(
+            math.max(0, stop - (seg.start_at or 0))
+            / (seg.interval or 3))
+        local p = by_name[seg.who]
+        if p and ticks > 0 then
+            p.dot_est = (p.dot_est or 0) + ticks * (seg.tick or 0)
+            p.dot_detail = p.dot_detail or {}
+            p.dot_detail[seg.spell] =
+                (p.dot_detail[seg.spell] or 0)
+                + ticks * (seg.tick or 0)
+        end
+    end
+end
+
 function graph.html(f, json_name)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
+    apply_dot_est(f, dur)
     local dealt, dealt_total = rows_for(f, 'dealt', dur)
     local sc_party_damage = f.sc_party_damage
     local sc_party_count = f.sc_party_count
@@ -735,6 +768,7 @@ end
 -- Fight JSON for the VanaLogs site charts page.
 function graph.json(f)
     local dur = math.max(1, (f.ended or os.time()) - f.start)
+    apply_dot_est(f, dur)
     local function buckets(b)
         local d = {}
         for sec = 0, dur - 1 do
@@ -764,13 +798,13 @@ function graph.json(f)
         party[#party + 1] = string.format(
             '{"name":%s,"job":%s,"sub_job":%s,"job_level":%s,' ..
             '"sub_job_level":%s,"dealt":%s,"taken":%s,"healed":%s,' ..
-            '"sc_damage":%s,"sc_count":%s,' ..
+            '"sc_damage":%s,"sc_count":%s,"dot_est":%s,' ..
             '"active_secs":%s,"deaths":%s,"parse":%s,' ..
             '"dealt_b":%s,"taken_b":%s,"healed_b":%s}',
             jesc(p.name), jesc(p.job or ''), jesc(p.sub_job or ''),
             num(p.job_level), num(p.sub_job_level),
             num(p.dealt), num(p.taken), num(p.healed),
-            num(p.sc_damage), num(p.sc_count),
+            num(p.sc_damage), num(p.sc_count), num(p.dot_est), p.dot_detail and jval(p.dot_detail) or 'null',
             num(p.active_secs), num(p.deaths),
             p.parse and jval(p.parse) or 'null',
             buckets(p.dealt_b),

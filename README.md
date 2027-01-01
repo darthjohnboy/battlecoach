@@ -265,7 +265,7 @@ in `Windower/addons/vanalogs/`, no nested folder), set up
 `data/upload_config.json` from `upload_config.example.json`,
 then `//lua load vanalogs`.
 
-Version 1.13.9. Author: Bruno.
+Version 1.14.0. Author: Bruno.
 
 ## Auto-upload to the VanaLogs site
 
@@ -368,3 +368,5 @@ deliberate, so a leaked key can't wipe the board); ask Darthjohnboy.
 ## Credits
 
 Parse-stat classification tables adapted from Parse v1.64 by Flippant (F.R), BSD 3-Clause (Copyright 2013-2016, F.R). No endorsement implied.
+
+Damage Done includes estimated DoT ticks (Helix, Dia/Bio, Poison, elemental debuffs), labelled "est. DoT" — the game sends no tick data, so values are conservative documented estimates, not measured damage.

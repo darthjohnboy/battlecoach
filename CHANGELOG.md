@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.14.0
+
+- **Estimated DoT damage.** The game sends no tick packets,
+  so Helix, Dia/Bio, Poison and elemental debuff
+  (Burn/Choke/Shock/Rasp/Frost/Drown) ticks are estimated
+  and labelled "est. DoT" on the site and local graph,
+  included in Damage Done totals. Helix tick = initial hit
+  (cap 9,999) every 10s, duration capped at 180s; Helix II
+  overwrites I, I does not overwrite II. Others tick every
+  3s at conservative flat values (elemental 5, Dia 1/2/3,
+  Bio 3/8/9, Poison 25, Poison II 50 — caster skill unknown,
+  below documented 500-skill values) for base durations;
+  Dia/Bio priority and elemental negation respected.
+  Per-spell breakdown exports as `dot_detail`. Receiver
+  redeploy required to accept `dot_est`.
+
 ## 1.13.9
 
 - **Boss fights keep the boss's name.** The hate tracker used
